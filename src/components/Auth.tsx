@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { User, Lock, Mail, Phone, ArrowRight, Loader2 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { persistAuthUser } from '../utils/auth';
 
 interface AuthProps {
   onLogin: (user: any) => void;
@@ -53,6 +54,7 @@ export default function Auth({ onLogin, defaultRole = 'customer' }: AuthProps) {
         if (data.token) {
           localStorage.setItem('prostore_token', data.token);
         }
+        persistAuthUser(data.user);
         onLogin(data.user);
       } else {
         setError(data.message || 'Authentication failed');

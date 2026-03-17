@@ -20,25 +20,14 @@ export function TrackOrderView({ onBack }: { onBack: () => void }) {
       if (res.ok) {
         const data = await res.json();
         setOrder(data);
+      } else if (res.status === 404) {
+        setError('ไม่พบคำสั่งซื้อนี้ กรุณาตรวจสอบหมายเลขแล้วลองใหม่อีกครั้ง');
       } else {
-        // Mock fallback
-        setOrder({
-          id: orderId,
-          date: new Date().toISOString(),
-          status: 'Shipped',
-          total: 2500,
-          items: [{ product: { name: 'Mock Item', price: 2500 }, quantity: 1 }]
-        });
+        setError('ไม่สามารถโหลดข้อมูลคำสั่งซื้อได้ในขณะนี้');
       }
     } catch (err) {
-      // Mock fallback
-      setOrder({
-        id: orderId,
-        date: new Date().toISOString(),
-        status: 'Shipped',
-        total: 2500,
-        items: [{ product: { name: 'Mock Item', price: 2500 }, quantity: 1 }]
-      });
+      console.error('Error tracking order:', err);
+      setError('ไม่สามารถเชื่อมต่อระบบติดตามคำสั่งซื้อได้ในขณะนี้');
     } finally {
       setLoading(false);
     }
@@ -74,6 +63,12 @@ export function TrackOrderView({ onBack }: { onBack: () => void }) {
               {loading ? 'กำลังค้นหา...' : 'ติดตาม'}
             </button>
           </form>
+
+          {error && (
+            <div className="mb-8 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
+              {error}
+            </div>
+          )}
 
           {order && (
             <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">

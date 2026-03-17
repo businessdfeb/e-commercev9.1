@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:frontend": "node --experimental-strip-types src/utils/checkoutSettings.test.ts && node --experimental-strip-types src/utils/marketingImport.test.ts && node --experimental-strip-types src/utils/settingsImport.test.ts && node --experimental-strip-types src/utils/adminNavigation.test.ts && node --experimental-strip-types src/utils/auditNavigation.test.ts && node --experimental-strip-types src/utils/auth.test.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@google/genai": "^1.43.0",
@@ -33,6 +35,7 @@
     "vite": "^6.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.58.2",
     "@types/d3": "^7.4.3",
     "@types/node": "^22.14.0",
     "autoprefixer": "^10.4.21",

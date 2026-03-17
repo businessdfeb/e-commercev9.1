@@ -5,7 +5,7 @@ from .views import (
     CategoryViewSet, FlashSaleViewSet, SettingViewSet, KnowledgeBaseViewSet,
     validate_coupon, create_payment_intent, current_user_view,
     BatchViewSet, RawMaterialViewSet, ShiftViewSet, StaffDetailViewSet,
-    SerialNumberViewSet,
+    SerialNumberViewSet, CouponViewSet, DeliveryZoneViewSet, AuditLogViewSet,
     current_shift, open_shift, close_shift, manager_analytics, customers_view
 )
 
@@ -15,6 +15,8 @@ router.register(r'products', ProductViewSet)
 router.register(r'orders', OrderViewSet)
 router.register(r'categories', CategoryViewSet)
 router.register(r'flash-sales', FlashSaleViewSet)
+router.register(r'coupons', CouponViewSet)
+router.register(r'delivery-zones', DeliveryZoneViewSet)
 router.register(r'settings', SettingViewSet)
 router.register(r'knowledge-base', KnowledgeBaseViewSet)
 router.register(r'inventory/batches', BatchViewSet)
@@ -22,9 +24,11 @@ router.register(r'inventory/raw-materials', RawMaterialViewSet)
 router.register(r'shifts', ShiftViewSet)
 router.register(r'staff', StaffDetailViewSet)
 router.register(r'serials', SerialNumberViewSet)
+router.register(r'audit-logs', AuditLogViewSet)
 
 urlpatterns = [
     # Custom paths FIRST (before router) to prevent router from capturing these as <pk>
+    path('audit-logs/export', AuditLogViewSet.as_view({'get': 'export'}), name='audit_logs_export'),
     path('shifts/current', current_shift, name='current_shift'),
     path('shifts/open', open_shift, name='open_shift'),
     path('shifts/close', close_shift, name='close_shift'),

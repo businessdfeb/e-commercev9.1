@@ -89,6 +89,7 @@ export interface Product {
   barcode?: string;
   spicinessLevel?: number; // 0-5
   featured?: boolean;
+  flashSalePrice?: number | null;
   slug?: string;
   variants?: ProductVariant[];
   images?: ProductImage[];
@@ -255,4 +256,14 @@ export interface Staff {
   status: 'Active' | 'Inactive' | 'On Leave';
   position: string;
   department: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  details: string;
+  timestamp: string;
+  ip_address?: string;
+  user?: string | null;
+  userName?: string;
 }

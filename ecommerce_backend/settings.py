@@ -10,10 +10,30 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_env_file(path):
+    if not path.exists():
+        return
+
+    for raw_line in path.read_text(encoding='utf-8').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+
+        key, value = line.split('=', 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key, value)
+
+
+load_env_file(BASE_DIR / '.env')
+load_env_file(BASE_DIR / '.env.local')
 
 
 # Quick-start development settings - unsuitable for production
@@ -25,7 +45,13 @@ SECRET_KEY = 'django-insecure-4(i30cb7)8ai9c)xh@n*fy4nw&@z*zyfj&i0zcnz0%w=wac12q
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+default_allowed_hosts = ['localhost', '127.0.0.1', 'testserver']
+raw_allowed_hosts = os.environ.get('ALLOWED_HOSTS', '')
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in raw_allowed_hosts.split(',')
+    if host.strip()
+] or default_allowed_hosts
 
 
 # Application definition
@@ -135,9 +161,12 @@ REST_FRAMEWORK = {
 }
 
 from datetime import timedelta
+
+JWT_SIGNING_KEY = os.environ.get('JWT_SIGNING_KEY') or SECRET_KEY
+
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
-    'SIGNING_KEY': 'prostore-super-secret-key-2026',
+    'SIGNING_KEY': JWT_SIGNING_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
     'USER_ID_FIELD': 'id',
     'USER_ID_CLAIM': 'id',

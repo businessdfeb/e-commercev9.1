@@ -13,6 +13,23 @@ const OrderContext = createContext<OrderContextType | undefined>(undefined);
 export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [orders, setOrders] = useState<Order[]>([]);
 
+  const normalizeOrdersPayload = (payload: unknown): Order[] => {
+    if (Array.isArray(payload)) {
+      return payload as Order[];
+    }
+
+    if (
+      payload
+      && typeof payload === 'object'
+      && 'results' in payload
+      && Array.isArray((payload as { results?: unknown }).results)
+    ) {
+      return (payload as { results: Order[] }).results;
+    }
+
+    return [];
+  };
+
   // Initialize with API data
   useEffect(() => {
     const fetchData = async () => {
@@ -46,13 +63,14 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const contentType = res.headers.get("content-type");
         if (contentType && contentType.includes("application/json")) {
           const data = await res.json();
-          if (res.ok && Array.isArray(data)) {
-            setOrders(data);
+          const normalizedOrders = normalizeOrdersPayload(data);
+          if (res.ok) {
+            setOrders(normalizedOrders);
           } else if (res.status === 403) {
             console.warn('OrderContext: Access denied to orders API');
             setOrders([]);
           } else {
-            console.warn('Failed to fetch orders or not an array:', data);
+            console.warn('Failed to fetch orders:', data);
             setOrders([]);
           }
         } else {
@@ -98,7 +116,7 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const contentType = refreshRes.headers.get("content-type");
         if (contentType && contentType.includes("application/json")) {
           const refreshData = await refreshRes.json();
-          if (Array.isArray(refreshData)) setOrders(refreshData);
+          setOrders(normalizeOrdersPayload(refreshData));
         }
         return data.id;
       } else {
@@ -122,7 +140,7 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const token = localStorage.getItem('prostore_token');
       const res = await fetch(`/api/orders/${updatedOrder.id}`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})

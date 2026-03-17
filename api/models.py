@@ -7,8 +7,21 @@ def generate_prefixed_id(prefix):
     return f"{prefix}{uuid.uuid4().hex[:8].upper()}"
 
 class User(AbstractUser):
+    ROLE_CUSTOMER = 'customer'
+    ROLE_STAFF = 'staff'
+    ROLE_ADMIN = 'admin'
+    ROLE_CHOICES = [
+        (ROLE_CUSTOMER, 'Customer'),
+        (ROLE_STAFF, 'Staff'),
+        (ROLE_ADMIN, 'Admin'),
+    ]
+
     id = models.CharField(max_length=100, primary_key=True)
-    role = models.CharField(max_length=50, null=True, blank=True)
+    role = models.CharField(
+        max_length=50,
+        choices=ROLE_CHOICES,
+        default=ROLE_CUSTOMER,
+    )
     phone = models.CharField(max_length=50, null=True, blank=True)
     points = models.IntegerField(default=0)
     
@@ -18,6 +31,12 @@ class User(AbstractUser):
     def save(self, *args, **kwargs):
         if not self.id:
             self.id = generate_prefixed_id('USR-')
+        if self.is_superuser and not self.role:
+            self.role = self.ROLE_ADMIN
+        if self.role in {self.ROLE_STAFF, self.ROLE_ADMIN}:
+            self.is_staff = True
+        elif not self.is_superuser:
+            self.is_staff = False
         super().save(*args, **kwargs)
 
 class Product(models.Model):
@@ -46,6 +65,9 @@ class Product(models.Model):
             self.id = generate_prefixed_id('PROD-')
         super().save(*args, **kwargs)
 
+    class Meta:
+        ordering = ['name', 'id']
+
 class Category(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=255, null=True, blank=True)
@@ -58,6 +80,9 @@ class Category(models.Model):
         if not self.id:
             self.id = generate_prefixed_id('CAT-')
         super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ['name', 'id']
 
 class ProductVariant(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
@@ -133,6 +158,9 @@ class Order(models.Model):
             self.id = generate_prefixed_id('ORD-')
         super().save(*args, **kwargs)
 
+    class Meta:
+        ordering = ['-date', '-id']
+
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
     product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True)
@@ -193,6 +221,9 @@ class Setting(models.Model):
     key = models.CharField(max_length=100, primary_key=True)
     value = models.TextField(null=True, blank=True)
 
+    class Meta:
+        ordering = ['key']
+
 class KnowledgeBase(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     question = models.TextField(null=True, blank=True)
@@ -203,6 +234,9 @@ class KnowledgeBase(models.Model):
         if not self.id:
             self.id = generate_prefixed_id('KB-')
         super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ['question', 'id']
 
 class FlashSale(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
@@ -217,6 +251,9 @@ class FlashSale(models.Model):
             self.id = generate_prefixed_id('FS-')
         super().save(*args, **kwargs)
 
+    class Meta:
+        ordering = ['-start_time', 'id']
+
 class DeliveryZone(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=255, null=True, blank=True)
@@ -224,6 +261,14 @@ class DeliveryZone(models.Model):
     base_fee = models.FloatField(null=True, blank=True)
     min_order = models.FloatField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('DZN-')
+        super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ['name', 'id']
 
 class Batch(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
@@ -238,6 +283,9 @@ class Batch(models.Model):
             self.id = generate_prefixed_id('BAT-')
         super().save(*args, **kwargs)
 
+    class Meta:
+        ordering = ['expiry_date', 'id']
+
 class RawMaterial(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=255, null=True, blank=True)
@@ -249,6 +297,9 @@ class RawMaterial(models.Model):
         if not self.id:
             self.id = generate_prefixed_id('RM-')
         super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ['name', 'id']
 
 class TranslationAudit(models.Model):
     id = models.CharField(max_length=100, primary_key=True)

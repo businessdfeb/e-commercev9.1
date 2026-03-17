@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   BarChart3, TrendingUp, ShoppingBag, Users, Globe, Server, ShieldCheck, Lock, CreditCard, FileText, Languages, Search, Filter, Save, CheckCircle, AlertTriangle, Database, HardDrive, Cpu, Activity, Info, MessageSquare, Mail, Star, Fingerprint, Linkedin, Facebook, Instagram, Youtube, Twitter,
-  Plus, Edit, Trash2
+  Plus, Edit, Trash2, RotateCcw, Download, Upload
 } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, AreaChart, Area, PieChart, Pie, Cell
@@ -14,6 +14,9 @@ import { GoogleGenAI } from '@google/genai';
 import { useSettings } from '../../components/SettingsContext';
 import { useOrders } from '../../components/OrderContext';
 import { useCustomers } from '../../components/CustomerContext';
+import { isAdmin } from '../../utils/auth';
+import { validateSettingsImport } from '../../utils/settingsImport';
+import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
 
 export function AnalyticsView() {
   const { t } = useLanguage();
@@ -304,22 +307,50 @@ export function InfrastructureView() {
 
 export function StaffManagementView() {
   const { t } = useLanguage();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('staff'));
+  const [currentUser, setCurrentUser] = useState<any>(null);
   const [staff, setStaff] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<any>(null);
+  const [error, setError] = useState('');
+  const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
   const [formData, setFormData] = useState({
     name: '', email: '', password: '', role: 'staff', phone: '',
     salary: 0, join_date: new Date().toISOString().split('T')[0],
     status: 'Active', position: '', department: ''
   });
+  const adminUser = isAdmin(currentUser);
+  const filteredStaff = staff.filter((item) =>
+    item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    item.email.toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   useEffect(() => {
+    fetchCurrentUser();
     fetchStaff();
   }, []);
 
+  const fetchCurrentUser = async () => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      if (!token) return;
+      const res = await fetch('/api/me', {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setCurrentUser(data.user);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const fetchStaff = async () => {
     try {
+      setError('');
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/staff', {
         headers: { 
@@ -327,6 +358,11 @@ export function StaffManagementView() {
         }
       });
       if (!res.ok) {
+        if (res.status === 403) {
+          setError('Only admins can manage staff accounts.');
+          setStaff([]);
+          return;
+        }
         throw new Error('Failed to fetch staff');
       }
       const data = await res.json();
@@ -340,6 +376,7 @@ export function StaffManagementView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!adminUser) return;
     const token = localStorage.getItem('prostore_token');
     const url = editingStaff ? `/api/staff/${editingStaff.id}` : '/api/staff';
     const method = editingStaff ? 'PUT' : 'POST';
@@ -369,6 +406,7 @@ export function StaffManagementView() {
   };
 
   const handleEdit = (item: any) => {
+    if (!adminUser) return;
     setEditingStaff(item);
     setFormData({
       name: item.name,
@@ -386,6 +424,7 @@ export function StaffManagementView() {
   };
 
   const handleDelete = async (id: string) => {
+    if (!adminUser) return;
     if (!confirm('Are you sure you want to delete this staff member?')) return;
     const token = localStorage.getItem('prostore_token');
     try {
@@ -405,12 +444,31 @@ export function StaffManagementView() {
         title={t('staffManagement')} 
         description="Manage your team, roles, and payroll."
         icon={Users}
-        actions={
+        actions={adminUser ? (
           <button onClick={() => { setEditingStaff(null); setIsModalOpen(true); }} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
             <Plus className="w-4 h-4" /> {t('addStaff')}
           </button>
-        }
+        ) : undefined}
       />
+
+      {error && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {error}
+        </div>
+      )}
+
+      <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative w-64">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
+          />
+        </div>
+      </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table className="w-full text-left text-sm">
@@ -426,7 +484,7 @@ export function StaffManagementView() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {staff.map((item, index) => (
+            {filteredStaff.map((item, index) => (
               <tr key={item.id} className="hover:bg-slate-50 transition-colors">
                 <td className="px-6 py-4 text-slate-400 font-mono">{index + 1}</td>
                 <td className="px-6 py-4">
@@ -457,7 +515,7 @@ export function StaffManagementView() {
         </table>
       </div>
 
-      {isModalOpen && (
+      {adminUser && isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
           <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl p-6 overflow-y-auto max-h-[90vh]">
             <h3 className="text-xl font-bold text-slate-900 mb-6">{editingStaff ? 'Edit Staff Member' : 'Add New Staff Member'}</h3>
@@ -502,7 +560,6 @@ export function StaffManagementView() {
                   className="w-full p-2 border border-slate-200 rounded-lg text-sm"
                 >
                   <option value="staff">Staff</option>
-                  <option value="manager">Manager</option>
                   <option value="admin">Admin</option>
                 </select>
               </div>
@@ -568,16 +625,75 @@ export function StaffManagementView() {
 
 export function SettingsView() {
   const { t } = useLanguage();
-  const { settings, updateSettings } = useSettings();
-  const [isSaving, setIsSaving] = useState(false);
+  const { settings, updateSettings, resetSettingsToDefaults, settingsError } = useSettings();
+  const [saveNotice, setSaveNotice] = useState('');
+  const [isResetting, setIsResetting] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const importInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleSave = () => {
-    setIsSaving(true);
-    // Simulate API call
-    setTimeout(() => {
-      setIsSaving(false);
-      alert(t('settingsSaved'));
-    }, 1000);
+    setActionError('');
+    setSaveNotice(t('settingsSaved'));
+    setTimeout(() => setSaveNotice(''), 1500);
+  };
+
+  const handleReset = async () => {
+    setActionError('');
+    setIsResetting(true);
+    await resetSettingsToDefaults();
+    setIsResetting(false);
+    setSaveNotice('Settings reset to defaults.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleExport = () => {
+    setActionError('');
+    const payload = JSON.stringify(settings, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `prostore-settings-${stamp}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setSaveNotice('Settings exported.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleImportClick = () => {
+    setActionError('');
+    importInputRef.current?.click();
+  };
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    try {
+      setActionError('');
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Settings file must contain a JSON object.');
+      }
+
+      const allowedKeys = new Set(Object.keys(settings));
+      const nextSettings = validateSettingsImport(parsed, allowedKeys);
+
+      await updateSettings(nextSettings);
+      setSaveNotice('Settings imported.');
+      setTimeout(() => setSaveNotice(''), 2000);
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : 'Unable to import settings right now.'
+      );
+    } finally {
+      event.target.value = '';
+    }
   };
 
   const handleChange = (key: keyof typeof settings, value: any) => {
@@ -591,19 +707,48 @@ export function SettingsView() {
         description={t('settingsDesc')}
         icon={Globe}
         actions={
-          <button 
-            onClick={handleSave}
-            disabled={isSaving}
-            className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2 disabled:opacity-50"
-          >
-            {isSaving ? (
-              <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> {t('saving')}...</>
-            ) : (
+          <div className="flex items-center gap-3">
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json"
+              className="hidden"
+              onChange={handleImportFile}
+            />
+            <button
+              onClick={handleExport}
+              className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2"
+            >
+              <Download className="w-4 h-4" /> Export settings
+            </button>
+            <button
+              onClick={handleImportClick}
+              className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2"
+            >
+              <Upload className="w-4 h-4" /> Import settings
+            </button>
+            <button
+              onClick={handleReset}
+              disabled={isResetting}
+              className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <RotateCcw className="w-4 h-4" /> Reset to defaults
+            </button>
+            <button 
+              onClick={handleSave}
+              className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2"
+            >
               <><Save className="w-4 h-4" /> {t('saveChanges')}</>
-            )}
-          </button>
+            </button>
+          </div>
         }
       />
+
+      {(settingsError || actionError || saveNotice) && (
+        <div className={`rounded-xl px-4 py-3 text-sm ${(settingsError || actionError) ? 'border border-amber-200 bg-amber-50 text-amber-800' : 'border border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+          {settingsError || actionError || saveNotice}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">

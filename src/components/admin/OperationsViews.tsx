@@ -29,11 +29,15 @@ export function OMSView() {
     documentTitle: `Receipt_${selectedOrder?.id || 'Order'}`,
   });
 
-  const filteredOrders = orders.filter(o => 
-    (o.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-     o.customer.toLowerCase().includes(searchQuery.toLowerCase())) &&
-    (statusFilter === 'All' || o.status === statusFilter)
-  );
+  const filteredOrders = orders.filter((order) => {
+    const searchLower = searchQuery.toLowerCase();
+    const customerLabel = String(order.customer_name || order.customer || '');
+    return (
+      (order.id.toLowerCase().includes(searchLower)
+        || customerLabel.toLowerCase().includes(searchLower))
+      && (statusFilter === 'All' || order.status === statusFilter)
+    );
+  });
 
   const toggleOrderSelection = (id: string) => {
     setSelectedOrderIds(prev => 
@@ -242,12 +246,12 @@ export function OMSView() {
                     <td className="px-4 py-3 text-center text-xs text-slate-400 font-mono">{index + 1}</td>
                     <td className="px-4 py-3 font-bold text-indigo-600 font-mono text-xs group-hover:text-indigo-700">{order.id}</td>
                     <td className="px-4 py-3 text-slate-700">
-                      <div className="font-semibold flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[10px] text-slate-500 font-bold">
-                          {order.customer.charAt(0)}
-                        </div>
-                        {order.customer}
-                      </div>
+                  <div className="font-semibold flex items-center gap-2">
+                    <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[10px] text-slate-500 font-bold">
+                      {(order.customer_name || order.customer || 'G').toString().charAt(0)}
+                    </div>
+                    {order.customer_name || order.customer || 'Guest'}
+                  </div>
                       <div className="text-[10px] text-slate-400 ml-8">{order.email}</div>
                     </td>
                     <td className="px-4 py-3 text-slate-500 font-mono text-xs">{order.date}</td>
@@ -581,6 +585,7 @@ export function ShiftManagementView() {
   const { t } = useLanguage();
   const [shifts, setShifts] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     fetchShifts();
@@ -588,17 +593,24 @@ export function ShiftManagementView() {
 
   const fetchShifts = async () => {
     try {
+      setError('');
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/shifts', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setShifts([]);
+          setError('Shift records are available only to signed-in staff and admin accounts.');
+          return;
+        }
         throw new Error('Failed to fetch shifts');
       }
       const data = await res.json();
       setShifts(data);
     } catch (err) {
       console.error(err);
+      setError('Unable to load shift records right now.');
     } finally {
       setIsLoading(false);
     }
@@ -611,6 +623,12 @@ export function ShiftManagementView() {
         description="Monitor and manage staff shifts and cash drawers."
         icon={Activity}
       />
+
+      {error && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {error}
+        </div>
+      )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table className="w-full text-left text-sm">
@@ -723,7 +741,7 @@ export function InventoryView() {
             <button onClick={() => { setBatchForm({ productId: '', batchNumber: '', expiryDate: '', quantity: 0, status: 'active' }); setIsAddBatchModalOpen(true); }} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
               <Plus className="w-4 h-4" /> {t('addBatch')}
             </button>
-            <button onClick={() => { setRawForm({ name: '', unit: '', stock: 0, minStock: 0 }); setIsAddRawModalOpen(true); }} className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-emerald-700 transition-all flex items-center gap-2">
+            <button id="inventory-add-raw-material" onClick={() => { setRawForm({ name: '', unit: '', stock: 0, minStock: 0 }); setIsAddRawModalOpen(true); }} className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-emerald-700 transition-all flex items-center gap-2">
               <Plus className="w-4 h-4" /> {t('addRawMaterial')}
             </button>
           </div>
@@ -760,7 +778,7 @@ export function InventoryView() {
           <button onClick={() => setActiveSubTab('batches')} className={`px-6 py-4 text-sm font-bold transition-all ${activeSubTab === 'batches' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/30' : 'text-slate-500 hover:bg-slate-50'}`}>
             {t('batches')}
           </button>
-          <button onClick={() => setActiveSubTab('raw')} className={`px-6 py-4 text-sm font-bold transition-all ${activeSubTab === 'raw' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/30' : 'text-slate-500 hover:bg-slate-50'}`}>
+          <button id="inventory-tab-raw" onClick={() => setActiveSubTab('raw')} className={`px-6 py-4 text-sm font-bold transition-all ${activeSubTab === 'raw' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/30' : 'text-slate-500 hover:bg-slate-50'}`}>
             {t('rawMaterials')}
           </button>
         </div>
@@ -851,10 +869,10 @@ export function InventoryView() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {rawMaterials.map(r => (
-                  <div key={r.id} className="p-4 border border-slate-100 rounded-xl bg-slate-50/50 group relative">
+                  <div id={`raw-material-card-${r.id}`} key={r.id} className="p-4 border border-slate-100 rounded-xl bg-slate-50/50 group relative">
                     <div className="absolute top-4 right-4 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button onClick={() => { setRawForm(r); setIsAddRawModalOpen(true); }} className="p-1 text-slate-400 hover:text-indigo-600"><Edit className="w-4 h-4" /></button>
-                      <button onClick={() => deleteRawMaterial(r.id)} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
+                      <button id={`raw-material-edit-${r.id}`} onClick={() => { setRawForm(r); setIsAddRawModalOpen(true); }} className="p-1 text-slate-400 hover:text-indigo-600"><Edit className="w-4 h-4" /></button>
+                      <button id={`raw-material-delete-${r.id}`} onClick={() => deleteRawMaterial(r.id)} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
                     </div>
                     <div className="flex justify-between items-start mb-4">
                       <div>

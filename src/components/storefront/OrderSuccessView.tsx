@@ -7,10 +7,17 @@ import jsPDF from 'jspdf';
 export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder, isLoggedIn }: { orderId: string, onGoHome: () => void, onGoAccount: () => void, onTrackOrder: () => void, isLoggedIn: boolean }) {
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [showReceipt, setShowReceipt] = useState(false);
 
   useEffect(() => {
     const fetchOrder = async () => {
+      if (!orderId) {
+        setError('ไม่พบหมายเลขคำสั่งซื้อ');
+        setLoading(false);
+        return;
+      }
+
       try {
         const token = localStorage.getItem('prostore_token');
         const res = await fetch(`/api/orders/${orderId}`, {
@@ -21,32 +28,15 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
         if (res.ok) {
           const data = await res.json();
           setOrder(data);
+          setError('');
+        } else if (res.status === 404) {
+          setError('ไม่พบข้อมูลคำสั่งซื้อนี้');
         } else {
-          // Mock data fallback
-          setOrder({
-            id: orderId,
-            date: new Date().toISOString(),
-            total: 1500,
-            status: 'Pending',
-            paymentMethod: 'Credit Card',
-            items: [
-              { product: { name: 'Mock Product', price: 1500 }, quantity: 1 }
-            ]
-          });
+          setError('ไม่สามารถโหลดรายละเอียดคำสั่งซื้อได้ในขณะนี้');
         }
       } catch (err) {
         console.error('Error fetching order for receipt:', err);
-        // Mock data fallback
-        setOrder({
-          id: orderId,
-          date: new Date().toISOString(),
-          total: 1500,
-          status: 'Pending',
-          paymentMethod: 'Credit Card',
-          items: [
-            { product: { name: 'Mock Product', price: 1500 }, quantity: 1 }
-          ]
-        });
+        setError('ไม่สามารถเชื่อมต่อเพื่อโหลดคำสั่งซื้อได้ในขณะนี้');
       } finally {
         setLoading(false);
       }
@@ -92,6 +82,18 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
         </div>
 
         <div className="p-8 md:p-12">
+          {loading && (
+            <div className="mb-8 rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-sm font-medium text-slate-600">
+              กำลังโหลดรายละเอียดคำสั่งซื้อ...
+            </div>
+          )}
+
+          {!loading && error && (
+            <div className="mb-8 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
+              {error}
+            </div>
+          )}
+
           <div className="flex flex-col md:flex-row items-center justify-between gap-6 mb-12 p-6 bg-gray-50 rounded-2xl border border-gray-100">
             <div className="flex items-center gap-4">
               <div className="w-12 h-12 bg-indigo-100 rounded-xl flex items-center justify-center text-indigo-600 shrink-0">
@@ -105,7 +107,8 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
             <div className="flex gap-3 w-full md:w-auto">
               <button 
                 onClick={() => setShowReceipt(true)}
-                className="flex-1 md:flex-none bg-white border border-gray-200 text-gray-700 px-6 py-3 rounded-xl font-bold hover:bg-gray-50 transition-colors flex items-center justify-center gap-2 shadow-sm"
+                disabled={!order}
+                className="flex-1 md:flex-none bg-white border border-gray-200 text-gray-700 px-6 py-3 rounded-xl font-bold hover:bg-gray-50 transition-colors flex items-center justify-center gap-2 shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Printer className="w-4 h-4" /> ดูใบเสร็จ
               </button>
@@ -150,7 +153,7 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
 
       {/* Printable Receipt Modal */}
       <AnimatePresence>
-        {showReceipt && (
+        {showReceipt && order && (
           <motion.div 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

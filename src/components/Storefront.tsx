@@ -18,6 +18,8 @@ import { HomeView } from './storefront/HomeView';
 import { ProductDetailView } from './storefront/ProductDetailView';
 import { CheckoutView } from './storefront/CheckoutView';
 import { OrganizationSchema } from './SEO';
+import { useSettings } from './SettingsContext';
+import { getCheckoutCtaLabel, isGuestCheckoutBlocked } from '../utils/checkoutSettings';
 
 type ViewState = 'home' | 'pdp' | 'checkout' | 'account' | 'order-success' | 'track-order';
 
@@ -44,8 +46,8 @@ export default function Storefront({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [settings, setSettings] = useState<any>({});
   const [recentlyViewed, setRecentlyViewed] = useState<Product[]>([]);
+  const { settings } = useSettings();
   
   // Load recently viewed from localStorage on mount
   useEffect(() => {
@@ -93,27 +95,6 @@ export default function Storefront({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ทั้งหมด');
 
-  useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        const token = localStorage.getItem('prostore_token');
-        const res = await fetch('/api/settings', {
-          headers: {
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-          }
-        });
-        if (!res.ok) {
-          throw new Error('Failed to fetch settings');
-        }
-        const data = await res.json();
-        setSettings(data);
-      } catch (error) {
-        console.error('Error fetching settings:', error);
-      }
-    };
-    fetchSettings();
-  }, []);
-
   // Navigation Helpers
   const goToHome = () => { setView('home'); setSelectedProduct(null); window.scrollTo(0,0); };
   const goToPDP = (product: Product) => { 
@@ -131,7 +112,12 @@ export default function Storefront({
   };
   
   const goToCheckout = () => { 
-    // Allow guest checkout
+    if (isGuestCheckoutBlocked(user, settings)) {
+      setIsAuthOpen(true);
+      setIsCartOpen(false);
+      return;
+    }
+
     setView('checkout'); 
     setIsCartOpen(false); 
     window.scrollTo(0,0); 
@@ -379,14 +365,14 @@ export default function Storefront({
                     <span>฿{cartSubtotal.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-lg font-bold text-gray-900 mb-6">
-                    <span>{settings?.enable_shipping !== false ? t('netTotal') : t('netTotal')}</span>
+                    <span>{t('netTotal')}</span>
                     <span>฿{cartSubtotal.toLocaleString()}</span>
                   </div>
                   <button 
                     onClick={goToCheckout}
                     className="w-full bg-indigo-600 text-white py-3.5 px-4 rounded-xl font-medium hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2 shadow-md shadow-indigo-200"
                   >
-                    {t('checkout')} <ChevronRight className="w-5 h-5" />
+                    {getCheckoutCtaLabel(user, settings, t('checkout'))} <ChevronRight className="w-5 h-5" />
                   </button>
                 </div>
               )}

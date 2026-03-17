@@ -1,42 +1,238 @@
 from rest_framework import viewsets, status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import BasePermission, SAFE_METHODS
+from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import authenticate
-from django.db.models import Sum, Count, Max
+from django.db.models import Sum, Count, Max, Q
 from .models import (
     Product, Order, User, Category, FlashSale, Setting, KnowledgeBase, Coupon,
-    Batch, RawMaterial, Shift, StaffDetail, SerialNumber
+    Batch, RawMaterial, Shift, StaffDetail, SerialNumber, DeliveryZone, AuditLog
 )
 from .serializers import (
     ProductSerializer, OrderSerializer, UserSerializer,
     CategorySerializer, FlashSaleSerializer, SettingSerializer, KnowledgeBaseSerializer,
     BatchSerializer, RawMaterialSerializer, ShiftSerializer, StaffDetailSerializer,
+    CouponSerializer, DeliveryZoneSerializer, AuditLogSerializer,
     SerialNumberSerializer
 )
 import uuid
 from django.utils import timezone
+from django.http import HttpResponse
+from datetime import datetime, timedelta
+import csv
+import json
+
+
+PRIVILEGED_ROLES = {User.ROLE_STAFF, User.ROLE_ADMIN}
+
+
+def is_admin_user(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and (user.is_superuser or user.role == User.ROLE_ADMIN)
+    )
+
+
+def require_admin_user(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied('Admin access required.')
+
+
+def get_request_ip(request):
+    forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
+    if forwarded_for:
+        return forwarded_for.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR')
+
+
+def describe_setting_change(key, created=False):
+    if key == 'marketing_slides':
+        return 'Created marketing slideshow content.' if created else 'Updated marketing slideshow content.'
+    if key == 'marketing_news':
+        return 'Created marketing news ticker content.' if created else 'Updated marketing news ticker content.'
+    return f'Created setting "{key}".' if created else f'Updated setting "{key}".'
+
+
+def describe_coupon_change(coupon, action):
+    code = coupon.code or coupon.id
+    if action == 'created':
+        return f'Created coupon "{code}".'
+    if action == 'updated':
+        return f'Updated coupon "{code}".'
+    return f'Deleted coupon "{code}".'
+
+
+def describe_delivery_zone_change(zone, action):
+    name = zone.name or zone.region or zone.id
+    if action == 'created':
+        return f'Created delivery zone "{name}".'
+    if action == 'updated':
+        return f'Updated delivery zone "{name}".'
+    return f'Deleted delivery zone "{name}".'
+
+
+def describe_staff_change(user, action):
+    label = user.name or user.email or user.username or user.id
+    if user.email and user.email != label:
+        label = f'{label} ({user.email})'
+    if action == 'created':
+        return f'Created staff account "{label}".'
+    if action == 'updated':
+        return f'Updated staff account "{label}".'
+    return f'Deleted staff account "{label}".'
+
+
+def describe_product_change(product, action):
+    name = product.name or product.sku or product.id
+    if action == 'created':
+        return f'Created product "{name}".'
+    if action == 'updated':
+        return f'Updated product "{name}".'
+    return f'Deleted product "{name}".'
+
+
+def describe_category_change(category, action):
+    name = category.name or category.slug or category.id
+    if action == 'created':
+        return f'Created category "{name}".'
+    if action == 'updated':
+        return f'Updated category "{name}".'
+    return f'Deleted category "{name}".'
+
+
+def describe_flash_sale_change(flash_sale, action):
+    name = flash_sale.product.name if flash_sale.product and flash_sale.product.name else flash_sale.id
+    if action == 'created':
+        return f'Created flash sale for "{name}".'
+    if action == 'updated':
+        return f'Updated flash sale for "{name}".'
+    return f'Deleted flash sale for "{name}".'
+
+
+def describe_knowledge_base_change(entry, action):
+    name = (entry.question or entry.id or '').strip()[:60] or entry.id
+    if action == 'created':
+        return f'Created knowledge base entry "{name}".'
+    if action == 'updated':
+        return f'Updated knowledge base entry "{name}".'
+    return f'Deleted knowledge base entry "{name}".'
+
+
+def create_audit_log(request, action, details):
+    user = request.user if getattr(request.user, 'is_authenticated', False) else None
+    AuditLog.objects.create(
+        user=user,
+        action=action,
+        details=details,
+        ip_address=get_request_ip(request),
+    )
+
+
+def resolve_requested_role(requested_role, request_user):
+    role = requested_role or User.ROLE_CUSTOMER
+    valid_roles = {choice[0] for choice in User.ROLE_CHOICES}
+
+    if role not in valid_roles:
+        return None, Response(
+            {
+                'success': False,
+                'message': f'Invalid role. Allowed roles: {", ".join(sorted(valid_roles))}.'
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if role in PRIVILEGED_ROLES and not is_admin_user(request_user):
+        return None, Response(
+            {
+                'success': False,
+                'message': 'Only admins can create staff or admin users.',
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    return role, None
+
+
+def ensure_staff_detail(user, data):
+    if user.role not in PRIVILEGED_ROLES:
+        return None
+
+    defaults = {
+        'salary': data.get('salary', 0) or 0,
+        'join_date': data.get('join_date'),
+        'status': data.get('status', 'Active'),
+        'position': data.get('position', ''),
+        'department': data.get('department', ''),
+    }
+    staff_detail, _ = StaffDetail.objects.get_or_create(user=user, defaults=defaults)
+    return staff_detail
+
+
+def is_staff_or_admin_user(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and (
+            user.is_superuser
+            or user.role in PRIVILEGED_ROLES
+        )
+    )
+
+
+class IsAdminRole(BasePermission):
+    def has_permission(self, request, view):
+        return is_admin_user(request.user)
+
+
+class IsStaffOrAdminRole(BasePermission):
+    def has_permission(self, request, view):
+        return is_staff_or_admin_user(request.user)
+
+
+class IsAdminWritePublicRead(BasePermission):
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        return is_admin_user(request.user)
+
+
+class IsAdminWriteStaffRead(BasePermission):
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return is_staff_or_admin_user(request.user)
+        return is_admin_user(request.user)
+
+
+class AuditLogPagination(PageNumberPagination):
+    page_size = 5
+    page_size_query_param = 'page_size'
+    max_page_size = 100
 
 class BatchViewSet(viewsets.ModelViewSet):
     queryset = Batch.objects.all()
     serializer_class = BatchSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWriteStaffRead]
     lookup_field = 'id'
 
 class RawMaterialViewSet(viewsets.ModelViewSet):
     queryset = RawMaterial.objects.all()
     serializer_class = RawMaterialSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWriteStaffRead]
     lookup_field = 'id'
 
 class StaffDetailViewSet(viewsets.ModelViewSet):
     queryset = StaffDetail.objects.select_related('user').all()
     serializer_class = StaffDetailSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
     lookup_field = 'user_id'
 
     def list(self, request, *args, **kwargs):
+        require_admin_user(request)
         staffs = self.get_queryset()
         res = []
         for s in staffs:
@@ -55,9 +251,13 @@ class StaffDetailViewSet(viewsets.ModelViewSet):
         return Response(res)
 
     def create(self, request, *args, **kwargs):
+        require_admin_user(request)
         import uuid
         data = request.data
         email = data.get('email', f"staff_{uuid.uuid4().hex[:6]}@example.com")
+        role, error_response = resolve_requested_role(data.get('role', User.ROLE_STAFF), request.user)
+        if error_response:
+            return error_response
         
         # 1. Create User
         user = User.objects.create_user(
@@ -67,7 +267,7 @@ class StaffDetailViewSet(viewsets.ModelViewSet):
             password=data.get('password', '123456'),
             name=data.get('name'),
             phone=data.get('phone'),
-            role=data.get('role', 'staff')
+            role=role
         )
         
         # 2. Create StaffDetail
@@ -79,10 +279,16 @@ class StaffDetailViewSet(viewsets.ModelViewSet):
             position=data.get('position', ''),
             department=data.get('department', '')
         )
+        create_audit_log(
+            request,
+            'staff.created',
+            describe_staff_change(user, 'created'),
+        )
         
         return Response({'success': True, 'id': user.id}, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
+        require_admin_user(request)
         instance = self.get_object()
         user = instance.user
         data = request.data
@@ -99,7 +305,11 @@ class StaffDetailViewSet(viewsets.ModelViewSet):
              user.username = new_email
              
         user.phone = data.get('phone', user.phone)
-        user.role = data.get('role', user.role)
+        requested_role = data.get('role', user.role)
+        role, error_response = resolve_requested_role(requested_role, request.user)
+        if error_response:
+            return error_response
+        user.role = role
         if data.get('password'):
             user.set_password(data.get('password'))
         user.save()
@@ -111,24 +321,224 @@ class StaffDetailViewSet(viewsets.ModelViewSet):
         instance.position = data.get('position', instance.position)
         instance.department = data.get('department', instance.department)
         instance.save()
+        create_audit_log(
+            request,
+            'staff.updated',
+            describe_staff_change(user, 'updated'),
+        )
         
         return Response({'success': True})
         
     def destroy(self, request, *args, **kwargs):
+        require_admin_user(request)
         instance = self.get_object()
         user = instance.user
+        details = describe_staff_change(user, 'deleted')
         instance.delete()
         user.delete() # Cascade
+        create_audit_log(
+            request,
+            'staff.deleted',
+            details,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CouponViewSet(viewsets.ModelViewSet):
+    queryset = Coupon.objects.all().order_by('code', 'id')
+    serializer_class = CouponSerializer
+    permission_classes = [IsAdminWritePublicRead]
+    lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'coupons.created',
+            describe_coupon_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'coupons.updated',
+            describe_coupon_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_coupon_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'coupons.deleted',
+            details,
+        )
+
+
+class DeliveryZoneViewSet(viewsets.ModelViewSet):
+    queryset = DeliveryZone.objects.all()
+    serializer_class = DeliveryZoneSerializer
+    permission_classes = [IsAdminWritePublicRead]
+    lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'delivery_zones.created',
+            describe_delivery_zone_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'delivery_zones.updated',
+            describe_delivery_zone_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_delivery_zone_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'delivery_zones.deleted',
+            details,
+        )
+
+
+class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AuditLog.objects.select_related('user').all().order_by('-timestamp', '-id')
+    serializer_class = AuditLogSerializer
+    permission_classes = [IsAuthenticated, IsAdminRole]
+    pagination_class = AuditLogPagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        scope = (self.request.query_params.get('scope') or '').strip()
+        action = (self.request.query_params.get('action') or '').strip()
+        search = (self.request.query_params.get('search') or '').strip()
+        actor = (self.request.query_params.get('actor') or '').strip()
+        days = (self.request.query_params.get('days') or '').strip()
+        date_from = (self.request.query_params.get('date_from') or '').strip()
+        date_to = (self.request.query_params.get('date_to') or '').strip()
+        ordering = (self.request.query_params.get('ordering') or '').strip()
+
+        valid_scopes = {
+            'products',
+            'categories',
+            'flash_sales',
+            'knowledge_base',
+            'settings',
+            'staff',
+            'coupons',
+            'delivery_zones',
+        }
+
+        if scope in valid_scopes:
+            queryset = queryset.filter(action__startswith=f'{scope}.')
+
+        if action:
+            queryset = queryset.filter(action=action)
+
+        if search:
+            queryset = queryset.filter(
+                Q(action__icontains=search)
+                | Q(details__icontains=search)
+                | Q(user__name__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(user__username__icontains=search)
+            )
+
+        if actor:
+            if actor.lower() == 'system':
+                queryset = queryset.filter(user__isnull=True)
+            else:
+                queryset = queryset.filter(
+                    Q(user__id__icontains=actor)
+                    | Q(user__name__icontains=actor)
+                    | Q(user__email__icontains=actor)
+                    | Q(user__username__icontains=actor)
+                )
+
+        if days:
+            try:
+                day_count = int(days)
+            except ValueError:
+                day_count = 0
+
+            if day_count > 0:
+                queryset = queryset.filter(
+                    timestamp__gte=timezone.now() - timedelta(days=day_count)
+                )
+
+        if date_from:
+            try:
+                parsed_date_from = datetime.strptime(date_from, '%Y-%m-%d').date()
+                start_of_day = timezone.make_aware(
+                    datetime.combine(parsed_date_from, datetime.min.time()),
+                    timezone.get_current_timezone(),
+                )
+                queryset = queryset.filter(timestamp__gte=start_of_day)
+            except ValueError:
+                pass
+
+        if date_to:
+            try:
+                parsed_date_to = datetime.strptime(date_to, '%Y-%m-%d').date()
+                end_of_day = timezone.make_aware(
+                    datetime.combine(parsed_date_to, datetime.max.time()),
+                    timezone.get_current_timezone(),
+                )
+                queryset = queryset.filter(timestamp__lte=end_of_day)
+            except ValueError:
+                pass
+
+        if ordering == 'timestamp':
+            queryset = queryset.order_by('timestamp', 'id')
+        elif ordering == '-timestamp':
+            queryset = queryset.order_by('-timestamp', '-id')
+
+        return queryset
+
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        export_format = (request.query_params.get('export_format') or 'json').strip().lower()
+        queryset = self.filter_queryset(self.get_queryset())
+        rows = self.get_serializer(queryset, many=True).data
+        date_stamp = timezone.now().strftime('%Y-%m-%d')
+
+        if export_format == 'csv':
+            response = HttpResponse(content_type='text/csv')
+            response['Content-Disposition'] = f'attachment; filename="prostore-audit-logs-{date_stamp}.csv"'
+            writer = csv.writer(response)
+            writer.writerow(['timestamp', 'action', 'details', 'userName', 'ip_address'])
+            for row in rows:
+                writer.writerow([
+                    row.get('timestamp', ''),
+                    row.get('action', ''),
+                    row.get('details', ''),
+                    row.get('userName') or 'System',
+                    row.get('ip_address', ''),
+                ])
+            return response
+
+        response = HttpResponse(
+            json.dumps(rows, indent=2),
+            content_type='application/json',
+        )
+        response['Content-Disposition'] = f'attachment; filename="prostore-audit-logs-{date_stamp}.json"'
+        return response
 
 class ShiftViewSet(viewsets.ModelViewSet):
     queryset = Shift.objects.all()
     serializer_class = ShiftSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsStaffOrAdminRole]
     lookup_field = 'id'
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsStaffOrAdminRole])
 def current_shift(request):
     shift = Shift.objects.filter(status='Open').order_by('-start_time').first()
     if shift:
@@ -136,17 +546,13 @@ def current_shift(request):
     return Response(None)
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsStaffOrAdminRole])
 def open_shift(request):
     # Close any existing open shift
     Shift.objects.filter(status='Open').update(status='Closed', end_time=timezone.now())
 
     # Use the authenticated user's ID if available
-    shift_user = request.user if request.user.is_authenticated else None
-    if not shift_user:
-        user_id = request.data.get('userId')
-        if user_id:
-            shift_user = User.objects.filter(id=user_id).first()
+    shift_user = request.user
 
     shift = Shift.objects.create(
         id=f"SH-{uuid.uuid4().hex[:8]}",
@@ -158,7 +564,7 @@ def open_shift(request):
     return Response({'success': True, 'shift': ShiftSerializer(shift).data})
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsStaffOrAdminRole])
 def close_shift(request):
     from django.db.models import Sum
     shift = Shift.objects.filter(status='Open').order_by('-start_time').first()
@@ -178,7 +584,7 @@ def close_shift(request):
     return Response({'success': True, 'shift': ShiftSerializer(shift).data})
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsStaffOrAdminRole])
 def manager_analytics(request):
     from django.db.models import Sum, Count, Avg, F
     from django.db.models.functions import TruncDate
@@ -282,7 +688,7 @@ def current_user_view(request):
     })
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsAdminRole])
 def customers_view(request):
     customer_rows = (
         User.objects
@@ -328,31 +734,133 @@ def customers_view(request):
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWritePublicRead]
     lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'categories.created',
+            describe_category_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'categories.updated',
+            describe_category_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_category_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'categories.deleted',
+            details,
+        )
 
 class FlashSaleViewSet(viewsets.ModelViewSet):
     queryset = FlashSale.objects.all()
     serializer_class = FlashSaleSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWritePublicRead]
     lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'flash_sales.created',
+            describe_flash_sale_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'flash_sales.updated',
+            describe_flash_sale_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_flash_sale_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'flash_sales.deleted',
+            details,
+        )
 
 class SettingViewSet(viewsets.ModelViewSet):
     queryset = Setting.objects.all()
     serializer_class = SettingSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWritePublicRead]
     lookup_field = 'key'
+
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        if response.status_code == status.HTTP_201_CREATED:
+            created_key = response.data.get('key') or request.data.get('key')
+            if created_key:
+                create_audit_log(
+                    request,
+                    'settings.created',
+                    describe_setting_change(created_key, created=True),
+                )
+        return response
+
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        data = request.data.copy()
+        data['key'] = instance.key
+
+        serializer = self.get_serializer(instance, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        create_audit_log(
+            request,
+            'settings.updated',
+            describe_setting_change(instance.key),
+        )
+        return Response(serializer.data)
 
 class KnowledgeBaseViewSet(viewsets.ModelViewSet):
     queryset = KnowledgeBase.objects.all()
     serializer_class = KnowledgeBaseSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWritePublicRead]
     lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'knowledge_base.created',
+            describe_knowledge_base_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'knowledge_base.updated',
+            describe_knowledge_base_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_knowledge_base_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'knowledge_base.deleted',
+            details,
+        )
 
 class SerialNumberViewSet(viewsets.ModelViewSet):
     queryset = SerialNumber.objects.all()
     serializer_class = SerialNumberSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWriteStaffRead]
     lookup_field = 'id'
 
     def get_queryset(self):
@@ -413,9 +921,34 @@ def create_payment_intent(request):
 
 class ProductViewSet(viewsets.ModelViewSet):
     queryset = Product.objects.all()
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminWritePublicRead]
     serializer_class = ProductSerializer
     lookup_field = 'id'
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'products.created',
+            describe_product_change(instance, 'created'),
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        create_audit_log(
+            self.request,
+            'products.updated',
+            describe_product_change(instance, 'updated'),
+        )
+
+    def perform_destroy(self, instance):
+        details = describe_product_change(instance, 'deleted')
+        instance.delete()
+        create_audit_log(
+            self.request,
+            'products.deleted',
+            details,
+        )
 
     def get_queryset(self):
         from .models import FlashSale
@@ -560,6 +1093,12 @@ def login_view(request):
 def register_view(request):
     data = request.data
     email = data.get('email')
+    requested_role = data.get('role')
+
+    role, error_response = resolve_requested_role(requested_role, request.user)
+    if error_response:
+        return error_response
+
     if User.objects.filter(email=email).exists():
         return Response({'success': False, 'message': 'Email already exists'}, status=400)
     
@@ -570,8 +1109,9 @@ def register_view(request):
         password=data.get('password'),
         name=data.get('name'),
         phone=data.get('phone'),
-        role='customer'
+        role=role
     )
+    ensure_staff_detail(user, data)
     refresh = RefreshToken.for_user(user)
     return Response({
         'success': True,

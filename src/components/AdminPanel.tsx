@@ -10,7 +10,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import POSView from './POSView';
 import ProductCatalog from './ProductCatalog';
 import { NavItem } from './admin/AdminShared';
-import { DashboardView } from './admin/DashboardView';
+import { ActivityLogView, DashboardView } from './admin/DashboardView';
 import { OMSView, InventoryView, ShiftManagementView } from './admin/OperationsViews';
 import { CRMView, KnowledgeBaseView, CouponsView } from './admin/CustomerViews';
 import { FlashSaleView, ShowcaseView, DeliveryView, SlideShowView, NewsView, OPOStrategyView } from './admin/MarketingViews';
@@ -19,9 +19,15 @@ import {
   SettingsView, TranslationsView, StaffManagementView 
 } from './admin/SystemViews';
 import { ManagerDashboard } from './admin/ManagerDashboard';
+import { AuthUser, canAccessAdminTab, isAdmin } from '../utils/auth';
 
-export default function AdminPanel() {
+interface AdminPanelProps {
+  user?: AuthUser | null;
+}
+
+export default function AdminPanel({ user }: AdminPanelProps) {
   const { t } = useLanguage();
+  const isAdminUser = isAdmin(user);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([
@@ -36,31 +42,40 @@ export default function AdminPanel() {
     setNotifications(prev => prev.map(n => ({ ...n, read: true })));
   };
 
+  const setSafeActiveTab = (tab: string) => {
+    if (!canAccessAdminTab(user, tab)) {
+      setActiveTab('dashboard');
+      return;
+    }
+    setActiveTab(tab);
+  };
+
   const renderContent = () => {
     switch (activeTab) {
-      case 'dashboard': return <DashboardView />;
+      case 'dashboard': return <DashboardView onNavigate={setSafeActiveTab} />;
       case 'pos': return <POSView />;
       case 'oms': return <OMSView />;
       case 'inventory': return <InventoryView />;
       case 'shifts': return <ShiftManagementView />;
       case 'pim': return <ProductCatalog />;
-      case 'crm': return <CRMView />;
       case 'marketing': return <CouponsView />;
       case 'flash-sales': return <FlashSaleView />;
       case 'knowledge-base': return <KnowledgeBaseView />;
       case 'logistics': return <DeliveryView />;
-      case 'translations': return <TranslationsView />;
       case 'showcase': return <ShowcaseView />;
       case 'slideshow': return <SlideShowView />;
       case 'news': return <NewsView />;
       case 'opo-strategy': return <OPOStrategyView />;
       case 'analytics': return <AnalyticsView />;
       case 'manager-analytics': return <ManagerDashboard />;
-      case 'integrations': return <IntegrationsView />;
-      case 'infrastructure': return <InfrastructureView />;
-      case 'staff': return <StaffManagementView />;
-      case 'settings': return <SettingsView />;
-      default: return <DashboardView />;
+      case 'staff': return isAdminUser ? <StaffManagementView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'settings': return isAdminUser ? <SettingsView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'integrations': return isAdminUser ? <IntegrationsView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'infrastructure': return isAdminUser ? <InfrastructureView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'translations': return isAdminUser ? <TranslationsView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'crm': return isAdminUser ? <CRMView /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      case 'activity-log': return isAdminUser ? <ActivityLogView onNavigate={setSafeActiveTab} /> : <DashboardView onNavigate={setSafeActiveTab} />;
+      default: return <DashboardView onNavigate={setSafeActiveTab} />;
     }
   };
 
@@ -75,40 +90,55 @@ export default function AdminPanel() {
         
         <div id="admin-nav-menu" className="flex-1 py-6 px-3 space-y-0.5 overflow-y-auto custom-scrollbar">
           <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-3 font-mono">{t('overview')}</div>
-          <NavItem id="nav-dashboard" icon={<LayoutDashboard />} label={t('dashboard')} active={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} />
-          <NavItem id="nav-analytics" icon={<BarChart3 />} label={t('analytics')} active={activeTab === 'analytics'} onClick={() => setActiveTab('analytics')} />
-          <NavItem id="nav-manager-analytics" icon={<TrendingUp />} label="Manager's Analytics" active={activeTab === 'manager-analytics'} onClick={() => setActiveTab('manager-analytics')} />
+          <NavItem id="nav-dashboard" icon={<LayoutDashboard />} label={t('dashboard')} active={activeTab === 'dashboard'} onClick={() => setSafeActiveTab('dashboard')} />
+          {isAdminUser && (
+            <NavItem id="nav-activity-log" icon={<FileText />} label="Activity Log" active={activeTab === 'activity-log'} onClick={() => setSafeActiveTab('activity-log')} />
+          )}
+          <NavItem id="nav-analytics" icon={<BarChart3 />} label={t('analytics')} active={activeTab === 'analytics'} onClick={() => setSafeActiveTab('analytics')} />
+          <NavItem id="nav-manager-analytics" icon={<TrendingUp />} label="Manager's Analytics" active={activeTab === 'manager-analytics'} onClick={() => setSafeActiveTab('manager-analytics')} />
 
           <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-6 mb-2 px-3 font-mono">{t('operations')}</div>
-          <NavItem id="nav-pos" icon={<CreditCard />} label={t('pos')} active={activeTab === 'pos'} onClick={() => setActiveTab('pos')} />
-          <NavItem id="nav-oms" icon={<ShoppingBag />} label={t('oms')} active={activeTab === 'oms'} onClick={() => setActiveTab('oms')} />
-          <NavItem id="nav-inventory" icon={<Package />} label={t('inventory')} active={activeTab === 'inventory'} onClick={() => setActiveTab('inventory')} />
-          <NavItem id="nav-shifts" icon={<Activity />} label="Shifts (ເປີດປິດກະ)" active={activeTab === 'shifts'} onClick={() => setActiveTab('shifts')} />
-          <NavItem id="nav-pim" icon={<Tag />} label={t('pim')} active={activeTab === 'pim'} onClick={() => setActiveTab('pim')} />
-          <NavItem id="nav-crm" icon={<Users />} label={t('crm')} active={activeTab === 'crm'} onClick={() => setActiveTab('crm')} />
-          <NavItem id="nav-marketing" icon={<Gift />} label={t('marketing')} active={activeTab === 'marketing'} onClick={() => setActiveTab('marketing')} />
-          <NavItem id="nav-flash-sales" icon={<Zap />} label={t('flashSales')} active={activeTab === 'flash-sales'} onClick={() => setActiveTab('flash-sales')} />
-          <NavItem id="nav-knowledge-base" icon={<MessageSquare />} label={t('knowledgeBase')} active={activeTab === 'knowledge-base'} onClick={() => setActiveTab('knowledge-base')} />
-          <NavItem id="nav-logistics" icon={<Truck />} label={t('logistics')} active={activeTab === 'logistics'} onClick={() => setActiveTab('logistics')} />
-          <NavItem id="nav-translations" icon={<FileText />} label={t('translationsAudit')} active={activeTab === 'translations'} onClick={() => setActiveTab('translations')} />
-          <NavItem id="nav-showcase" icon={<Megaphone />} label={t('showcase')} active={activeTab === 'showcase'} onClick={() => setActiveTab('showcase')} />
-          <NavItem id="nav-slideshow" icon={<ImageIcon />} label={t('slideshow')} active={activeTab === 'slideshow'} onClick={() => setActiveTab('slideshow')} />
-          <NavItem id="nav-news" icon={<Newspaper />} label={t('news')} active={activeTab === 'news'} onClick={() => setActiveTab('news')} />
-          <NavItem id="nav-opo-strategy" icon={<TrendingUp />} label={t('opoStrategy')} active={activeTab === 'opo-strategy'} onClick={() => setActiveTab('opo-strategy')} />
+          <NavItem id="nav-pos" icon={<CreditCard />} label={t('pos')} active={activeTab === 'pos'} onClick={() => setSafeActiveTab('pos')} />
+          <NavItem id="nav-oms" icon={<ShoppingBag />} label={t('oms')} active={activeTab === 'oms'} onClick={() => setSafeActiveTab('oms')} />
+          <NavItem id="nav-inventory" icon={<Package />} label={t('inventory')} active={activeTab === 'inventory'} onClick={() => setSafeActiveTab('inventory')} />
+          <NavItem id="nav-shifts" icon={<Activity />} label="Shifts (ເປີດປິດກະ)" active={activeTab === 'shifts'} onClick={() => setSafeActiveTab('shifts')} />
+          <NavItem id="nav-pim" icon={<Tag />} label={t('pim')} active={activeTab === 'pim'} onClick={() => setSafeActiveTab('pim')} />
+          {isAdminUser && (
+            <NavItem id="nav-crm" icon={<Users />} label={t('crm')} active={activeTab === 'crm'} onClick={() => setSafeActiveTab('crm')} />
+          )}
+          <NavItem id="nav-marketing" icon={<Gift />} label={t('marketing')} active={activeTab === 'marketing'} onClick={() => setSafeActiveTab('marketing')} />
+          <NavItem id="nav-flash-sales" icon={<Zap />} label={t('flashSales')} active={activeTab === 'flash-sales'} onClick={() => setSafeActiveTab('flash-sales')} />
+          <NavItem id="nav-knowledge-base" icon={<MessageSquare />} label={t('knowledgeBase')} active={activeTab === 'knowledge-base'} onClick={() => setSafeActiveTab('knowledge-base')} />
+          <NavItem id="nav-logistics" icon={<Truck />} label={t('logistics')} active={activeTab === 'logistics'} onClick={() => setSafeActiveTab('logistics')} />
+          {isAdminUser && (
+            <NavItem id="nav-translations" icon={<FileText />} label={t('translationsAudit')} active={activeTab === 'translations'} onClick={() => setSafeActiveTab('translations')} />
+          )}
+          <NavItem id="nav-showcase" icon={<Megaphone />} label={t('showcase')} active={activeTab === 'showcase'} onClick={() => setSafeActiveTab('showcase')} />
+          <NavItem id="nav-slideshow" icon={<ImageIcon />} label={t('slideshow')} active={activeTab === 'slideshow'} onClick={() => setSafeActiveTab('slideshow')} />
+          <NavItem id="nav-news" icon={<Newspaper />} label={t('news')} active={activeTab === 'news'} onClick={() => setSafeActiveTab('news')} />
+          <NavItem id="nav-opo-strategy" icon={<TrendingUp />} label={t('opoStrategy')} active={activeTab === 'opo-strategy'} onClick={() => setSafeActiveTab('opo-strategy')} />
           
           <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-6 mb-2 px-3 font-mono">{t('system')}</div>
-          <NavItem id="nav-settings" icon={<Settings />} label={t('settings')} active={activeTab === 'settings'} onClick={() => setActiveTab('settings')} />
-          <NavItem id="nav-integrations" icon={<Settings />} label={t('integrations')} active={activeTab === 'integrations'} onClick={() => setActiveTab('integrations')} />
-          <NavItem id="nav-staff" icon={<Users />} label="Staff (ພະນັກງານ)" active={activeTab === 'staff'} onClick={() => setActiveTab('staff')} />
-          <NavItem id="nav-infrastructure" icon={<Activity />} label={t('infrastructure')} active={activeTab === 'infrastructure'} onClick={() => setActiveTab('infrastructure')} />
+          {isAdminUser && (
+            <NavItem id="nav-settings" icon={<Settings />} label={t('settings')} active={activeTab === 'settings'} onClick={() => setSafeActiveTab('settings')} />
+          )}
+          {isAdminUser && (
+            <NavItem id="nav-integrations" icon={<Settings />} label={t('integrations')} active={activeTab === 'integrations'} onClick={() => setSafeActiveTab('integrations')} />
+          )}
+          {isAdminUser && (
+            <NavItem id="nav-staff" icon={<Users />} label="Staff (ພະນັກງານ)" active={activeTab === 'staff'} onClick={() => setSafeActiveTab('staff')} />
+          )}
+          {isAdminUser && (
+            <NavItem id="nav-infrastructure" icon={<Activity />} label={t('infrastructure')} active={activeTab === 'infrastructure'} onClick={() => setSafeActiveTab('infrastructure')} />
+          )}
         </div>
         
         <div id="admin-user-profile" className="p-4 border-t border-slate-800 shrink-0 bg-slate-950">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded bg-indigo-900/50 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold text-sm">A</div>
             <div>
-              <p className="text-sm font-medium text-slate-200">{t('adminUser')}</p>
-              <p className="text-[10px] text-slate-500 font-mono uppercase">{t('role')}: Superadmin</p>
+              <p className="text-sm font-medium text-slate-200">{user?.name || t('adminUser')}</p>
+              <p className="text-[10px] text-slate-500 font-mono uppercase">{t('role')}: {user?.role || 'admin'}</p>
             </div>
           </div>
         </div>
@@ -120,7 +150,8 @@ export default function AdminPanel() {
           <h1 className="text-lg font-semibold text-slate-800 flex items-center gap-2">
             {activeTab === 'oms' ? t('oms') : 
              activeTab === 'pim' ? t('pim') :
-             activeTab === 'crm' ? t('crm') : 
+             activeTab === 'crm' ? t('crm') :
+             activeTab === 'activity-log' ? 'Activity Log' :
              t(activeTab)}
           </h1>
           <div className="flex items-center gap-4">

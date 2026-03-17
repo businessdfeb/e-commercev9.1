@@ -7,6 +7,7 @@ import { Store, Settings, LogOut } from 'lucide-react';
 import { CartItem, Product } from './types';
 import { useLanguage } from './i18n/LanguageContext';
 import { useProducts } from './components/ProductContext';
+import { canAccessAdminConsole, clearStoredAuthUser, isAdmin, persistAuthUser } from './utils/auth';
 
 export default function App() {
   const [mode, setMode] = useState<'storefront' | 'admin'>('storefront');
@@ -27,21 +28,27 @@ export default function App() {
         if (res.ok) return res.json();
         throw new Error('Failed to fetch user');
       })
-      .then(data => setUser(data.user))
+      .then(data => {
+        setUser(data.user);
+        persistAuthUser(data.user);
+      })
       .catch(err => {
         console.error('Error fetching user profile:', err);
         localStorage.removeItem('prostore_token');
+        clearStoredAuthUser();
       });
     }
   }, []);
 
   const handleLogin = (userData: any) => {
     setUser(userData);
+    persistAuthUser(userData);
   };
 
   const handleLogout = () => {
     setUser(null);
     localStorage.removeItem('prostore_token');
+    clearStoredAuthUser();
     setMode('storefront');
   };
 
@@ -209,14 +216,16 @@ export default function App() {
       {/* Main App Area */}
       <div className="flex-1 relative">
         {mode === 'admin' ? (
-          user?.role === 'admin' ? (
-            <AdminPanel />
+          canAccessAdminConsole(user) ? (
+            <AdminPanel user={user} />
           ) : (
             <div className="flex flex-col items-center justify-center min-h-[80vh]">
               {user ? (
                 <div className="text-center">
                   <h2 className="text-2xl font-bold text-red-600 mb-2">{t('accessDenied')}</h2>
-                  <p className="text-gray-600 mb-4">{t('noPermissionAdmin')}</p>
+                  <p className="text-gray-600 mb-4">
+                    {isAdmin(user) ? t('noPermissionAdmin') : 'Your account does not have admin console access.'}
+                  </p>
                   <button onClick={() => setMode('storefront')} className="text-indigo-600 hover:underline">{t('goBackStorefront')}</button>
                 </div>
               ) : (

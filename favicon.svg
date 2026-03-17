@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="prostoreGradient" x1="0%" x2="100%" y1="0%" y2="100%">
+      <stop offset="0%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#prostoreGradient)" />
+  <path
+    d="M18 22c0-2.21 1.79-4 4-4h14.5c5.8 0 10.5 4.7 10.5 10.5S42.3 39 36.5 39H26v7H18V22Zm8 9h10.5a2.5 2.5 0 1 0 0-5H26v5Z"
+    fill="#f8fafc"
+  />
+</svg>

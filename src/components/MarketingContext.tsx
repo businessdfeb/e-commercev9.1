@@ -23,15 +23,21 @@ interface MarketingContextType {
   slides: Slide[];
   newsItems: NewsItem[];
   coupons: Coupon[];
-  addSlide: (slide: Omit<Slide, 'id'>) => void;
-  updateSlide: (slide: Slide) => void;
-  deleteSlide: (id: number) => void;
-  addNewsItem: (item: Omit<NewsItem, 'id'>) => void;
-  updateNewsItem: (item: NewsItem) => void;
-  deleteNewsItem: (id: number) => void;
-  addCoupon: (coupon: Coupon) => void;
-  updateCoupon: (coupon: Coupon) => void;
-  deleteCoupon: (id: string) => void;
+  marketingError: string;
+  couponsError: string;
+  resetSlidesToDefaults: () => Promise<void>;
+  resetNewsToDefaults: () => Promise<void>;
+  replaceSlides: (slides: Slide[]) => Promise<void>;
+  replaceNewsItems: (items: NewsItem[]) => Promise<void>;
+  addSlide: (slide: Omit<Slide, 'id'>) => Promise<void>;
+  updateSlide: (slide: Slide) => Promise<void>;
+  deleteSlide: (id: number) => Promise<void>;
+  addNewsItem: (item: Omit<NewsItem, 'id'>) => Promise<void>;
+  updateNewsItem: (item: NewsItem) => Promise<void>;
+  deleteNewsItem: (id: number) => Promise<void>;
+  addCoupon: (coupon: Coupon) => Promise<void>;
+  updateCoupon: (coupon: Coupon) => Promise<void>;
+  deleteCoupon: (id: string) => Promise<void>;
 }
 
 const MarketingContext = createContext<MarketingContextType | undefined>(undefined);
@@ -45,10 +51,13 @@ export const useMarketing = () => {
 };
 
 export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { t } = useLanguage();
+  useLanguage();
+  const [marketingError, setMarketingError] = useState('');
+  const [couponsError, setCouponsError] = useState('');
+  const slidesSettingKey = 'marketing_slides';
+  const newsSettingKey = 'marketing_news';
 
-  // Initial Mock Data for Slides
-  const [slides, setSlides] = useState<Slide[]>([
+  const defaultSlides: Slide[] = [
     {
       id: 1,
       image: "https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?ixlib=rb-4.0.3&auto=format&fit=crop&w=2070&q=80",
@@ -76,78 +85,332 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
       cta: "Shop Home",
       color: "from-emerald-600 to-teal-600"
     }
-  ]);
+  ];
 
-  // Initial Mock Data for News
-  const [newsItems, setNewsItems] = useState<NewsItem[]>([
+  const defaultNewsItems: NewsItem[] = [
     { id: 1, content: "🔥 Summer Sale ลดสูงสุด 50%!", active: true },
     { id: 2, content: "🚚 ส่งฟรีเมื่อช้อปครบ 1,000 บาท", active: true },
     { id: 3, content: "🆕 คอลเลคชั่นใหม่เข้าแล้ว! ช้อปเลย", active: true }
-  ]);
+  ];
 
-  // Initial Mock Data for Coupons
-  const [coupons, setCoupons] = useState<Coupon[]>([
-    { 
-      id: '1', 
-      code: 'WELCOME10', 
-      discountType: 'percentage', 
-      discountValue: 10, 
-      minPurchase: 100, 
-      expiryDate: '2024-12-31', 
-      usageLimit: 100, 
-      usedCount: 45, 
-      status: 'Active' 
-    },
-    { 
-      id: '2', 
-      code: 'SALE50', 
-      discountType: 'fixed', 
-      discountValue: 50, 
-      minPurchase: 500, 
-      expiryDate: '2024-06-30', 
-      usageLimit: 50, 
-      usedCount: 50, 
-      status: 'Expired' 
+  const [slides, setSlides] = useState<Slide[]>(defaultSlides);
+  const [newsItems, setNewsItems] = useState<NewsItem[]>(defaultNewsItems);
+
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+
+  const getAuthHeaders = (includeJson = false) => {
+    const token = localStorage.getItem('prostore_token');
+    return {
+      ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    };
+  };
+
+  const readSettingsRows = async () => {
+    const res = await fetch('/api/settings', {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) {
+      throw new Error('Failed to fetch marketing settings');
     }
-  ]);
 
-  // CRUD Operations for Slides
-  const addSlide = (slide: Omit<Slide, 'id'>) => {
-    setSlides(prev => [...prev, { ...slide, id: Date.now() + Math.floor(Math.random() * 1000) }]);
+    const payload = await res.json();
+    return Array.isArray(payload) ? payload : payload?.results || [];
   };
 
-  const updateSlide = (updatedSlide: Slide) => {
-    setSlides(prev => prev.map(s => s.id === updatedSlide.id ? updatedSlide : s));
+  const writeSetting = async (key: string, value: unknown) => {
+    const payload = { value: JSON.stringify(value) };
+    const updateRes = await fetch(`/api/settings/${key}`, {
+      method: 'PUT',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify(payload)
+    });
+
+    if (updateRes.ok) {
+      return;
+    }
+
+    if (updateRes.status === 404) {
+      const createRes = await fetch('/api/settings', {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ key, ...payload })
+      });
+      if (createRes.ok) {
+        return;
+      }
+      if (createRes.status === 401 || createRes.status === 403) {
+        throw new Error('forbidden');
+      }
+    }
+
+    if (updateRes.status === 401 || updateRes.status === 403) {
+      throw new Error('forbidden');
+    }
+
+    throw new Error(`Failed to save setting ${key}`);
   };
 
-  const deleteSlide = (id: number) => {
-    setSlides(prev => prev.filter(s => s.id !== id));
+  const parseMarketingRows = (rows: any[]) => {
+    const slidesRow = rows.find(row => row?.key === slidesSettingKey);
+    const newsRow = rows.find(row => row?.key === newsSettingKey);
+
+    if (slidesRow?.value) {
+      try {
+        const parsedSlides = JSON.parse(slidesRow.value);
+        if (Array.isArray(parsedSlides)) {
+          setSlides(parsedSlides);
+        }
+      } catch (err) {
+        console.error('Error parsing marketing slides:', err);
+      }
+    }
+
+    if (newsRow?.value) {
+      try {
+        const parsedNews = JSON.parse(newsRow.value);
+        if (Array.isArray(parsedNews)) {
+          setNewsItems(parsedNews);
+        }
+      } catch (err) {
+        console.error('Error parsing marketing news:', err);
+      }
+    }
   };
 
-  // CRUD Operations for News
-  const addNewsItem = (item: Omit<NewsItem, 'id'>) => {
-    setNewsItems(prev => [...prev, { ...item, id: Date.now() + Math.floor(Math.random() * 1000) }]);
+  const mapCouponFromApi = (coupon: any): Coupon => {
+    const expiryDate = coupon.expiry_date ? String(coupon.expiry_date).slice(0, 10) : '';
+    const isExpired = Boolean(coupon.expiry_date) && new Date(coupon.expiry_date).getTime() < Date.now();
+    const status: Coupon['status'] = !coupon.is_active
+      ? 'Disabled'
+      : isExpired
+        ? 'Expired'
+        : 'Active';
+
+    return {
+      id: String(coupon.id),
+      code: coupon.code || '',
+      discountType: coupon.type === 'fixed' ? 'fixed' : 'percentage',
+      discountValue: Number(coupon.value || 0),
+      minPurchase: Number(coupon.min_spend || 0),
+      expiryDate,
+      usageLimit: Math.max(Number(coupon.usage_count || 0), 100),
+      usedCount: Number(coupon.usage_count || 0),
+      status
+    };
   };
 
-  const updateNewsItem = (updatedItem: NewsItem) => {
-    setNewsItems(prev => prev.map(n => n.id === updatedItem.id ? updatedItem : n));
+  const mapCouponToApi = (coupon: Coupon) => ({
+    code: coupon.code,
+    type: coupon.discountType,
+    value: coupon.discountValue,
+    min_spend: coupon.minPurchase ?? 0,
+    expiry_date: coupon.expiryDate ? `${coupon.expiryDate}T23:59:59Z` : null,
+    usage_count: coupon.usedCount ?? 0,
+    is_active: coupon.status !== 'Disabled'
+  });
+
+  useEffect(() => {
+    const fetchMarketingContent = async () => {
+      try {
+        setMarketingError('');
+        const rows = await readSettingsRows();
+        parseMarketingRows(rows);
+      } catch (err) {
+        console.error('Error fetching marketing content:', err);
+        setMarketingError('Unable to load slideshow and news content right now.');
+      }
+    };
+
+    fetchMarketingContent();
+  }, []);
+
+  const persistSlides = async (nextSlides: Slide[], previousSlides: Slide[]) => {
+    setSlides(nextSlides);
+    setMarketingError('');
+
+    try {
+      await writeSetting(slidesSettingKey, nextSlides);
+    } catch (err) {
+      console.error('Error saving slides:', err);
+      setSlides(previousSlides);
+      setMarketingError(
+        err instanceof Error && err.message === 'forbidden'
+          ? 'Slideshow can only be changed by admin accounts.'
+          : 'Unable to save slideshow changes right now.'
+      );
+    }
   };
 
-  const deleteNewsItem = (id: number) => {
-    setNewsItems(prev => prev.filter(n => n.id !== id));
+  const persistNews = async (nextNewsItems: NewsItem[], previousNewsItems: NewsItem[]) => {
+    setNewsItems(nextNewsItems);
+    setMarketingError('');
+
+    try {
+      await writeSetting(newsSettingKey, nextNewsItems);
+    } catch (err) {
+      console.error('Error saving news items:', err);
+      setNewsItems(previousNewsItems);
+      setMarketingError(
+        err instanceof Error && err.message === 'forbidden'
+          ? 'News ticker can only be changed by admin accounts.'
+          : 'Unable to save news ticker changes right now.'
+      );
+    }
   };
 
-  // CRUD Operations for Coupons
-  const addCoupon = (coupon: Coupon) => {
-    setCoupons(prev => [...prev, coupon]);
+  const addSlide = async (slide: Omit<Slide, 'id'>) => {
+    const previousSlides = slides;
+    const nextSlides = [...slides, { ...slide, id: Date.now() + Math.floor(Math.random() * 1000) }];
+    await persistSlides(nextSlides, previousSlides);
   };
 
-  const updateCoupon = (updatedCoupon: Coupon) => {
-    setCoupons(prev => prev.map(c => c.id === updatedCoupon.id ? updatedCoupon : c));
+  const updateSlide = async (updatedSlide: Slide) => {
+    const previousSlides = slides;
+    const nextSlides = slides.map(s => s.id === updatedSlide.id ? updatedSlide : s);
+    await persistSlides(nextSlides, previousSlides);
   };
 
-  const deleteCoupon = (id: string) => {
-    setCoupons(prev => prev.filter(c => c.id !== id));
+  const deleteSlide = async (id: number) => {
+    const previousSlides = slides;
+    const nextSlides = slides.filter(s => s.id !== id);
+    await persistSlides(nextSlides, previousSlides);
+  };
+
+  const resetSlidesToDefaults = async () => {
+    await persistSlides(defaultSlides, slides);
+  };
+
+  const replaceSlides = async (nextSlides: Slide[]) => {
+    await persistSlides(nextSlides, slides);
+  };
+
+  const addNewsItem = async (item: Omit<NewsItem, 'id'>) => {
+    const previousNewsItems = newsItems;
+    const nextNewsItems = [...newsItems, { ...item, id: Date.now() + Math.floor(Math.random() * 1000) }];
+    await persistNews(nextNewsItems, previousNewsItems);
+  };
+
+  const updateNewsItem = async (updatedItem: NewsItem) => {
+    const previousNewsItems = newsItems;
+    const nextNewsItems = newsItems.map(n => n.id === updatedItem.id ? updatedItem : n);
+    await persistNews(nextNewsItems, previousNewsItems);
+  };
+
+  const deleteNewsItem = async (id: number) => {
+    const previousNewsItems = newsItems;
+    const nextNewsItems = newsItems.filter(n => n.id !== id);
+    await persistNews(nextNewsItems, previousNewsItems);
+  };
+
+  const resetNewsToDefaults = async () => {
+    await persistNews(defaultNewsItems, newsItems);
+  };
+
+  const replaceNewsItems = async (nextNewsItems: NewsItem[]) => {
+    await persistNews(nextNewsItems, newsItems);
+  };
+
+  useEffect(() => {
+    const fetchCoupons = async () => {
+      try {
+        setCouponsError('');
+        const res = await fetch('/api/coupons', {
+          headers: getAuthHeaders()
+        });
+
+        if (!res.ok) {
+          throw new Error('Failed to fetch coupons');
+        }
+
+        const data = await res.json();
+        const rows = Array.isArray(data) ? data : data?.results;
+        if (Array.isArray(rows)) {
+          setCoupons(rows.map(mapCouponFromApi));
+        }
+      } catch (err) {
+        console.error('Error fetching coupons:', err);
+        setCouponsError('Unable to load coupons right now.');
+      }
+    };
+
+    fetchCoupons();
+  }, []);
+
+  const addCoupon = async (coupon: Coupon) => {
+    try {
+      setCouponsError('');
+      const res = await fetch('/api/coupons', {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(mapCouponToApi(coupon))
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        setCouponsError('Coupons can only be changed by admin accounts.');
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error('Failed to create coupon');
+      }
+
+      const savedCoupon = await res.json();
+      setCoupons(prev => [...prev, mapCouponFromApi(savedCoupon)]);
+    } catch (err) {
+      console.error('Error adding coupon:', err);
+      setCouponsError('Unable to save this coupon right now.');
+    }
+  };
+
+  const updateCoupon = async (updatedCoupon: Coupon) => {
+    try {
+      setCouponsError('');
+      const res = await fetch(`/api/coupons/${updatedCoupon.id}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(mapCouponToApi(updatedCoupon))
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        setCouponsError('Coupons can only be changed by admin accounts.');
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error('Failed to update coupon');
+      }
+
+      const savedCoupon = await res.json();
+      setCoupons(prev => prev.map(c => c.id === updatedCoupon.id ? mapCouponFromApi(savedCoupon) : c));
+    } catch (err) {
+      console.error('Error updating coupon:', err);
+      setCouponsError('Unable to save this coupon right now.');
+    }
+  };
+
+  const deleteCoupon = async (id: string) => {
+    try {
+      setCouponsError('');
+      const res = await fetch(`/api/coupons/${id}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        setCouponsError('Coupons can only be changed by admin accounts.');
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error('Failed to delete coupon');
+      }
+
+      setCoupons(prev => prev.filter(c => c.id !== id));
+    } catch (err) {
+      console.error('Error deleting coupon:', err);
+      setCouponsError('Unable to delete this coupon right now.');
+    }
   };
 
   return (
@@ -155,6 +418,12 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
       slides,
       newsItems,
       coupons,
+      marketingError,
+      couponsError,
+      resetSlidesToDefaults,
+      resetNewsToDefaults,
+      replaceSlides,
+      replaceNewsItems,
       addSlide,
       updateSlide,
       deleteSlide,

@@ -24,6 +24,7 @@ interface AnalyticsData {
 export function ManagerDashboard() {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const marginChartRef = useRef<SVGSVGElement>(null);
   const turnoverChartRef = useRef<SVGSVGElement>(null);
   const salesChartRef = useRef<SVGSVGElement>(null);
@@ -34,6 +35,7 @@ export function ManagerDashboard() {
 
   const fetchAnalytics = async () => {
     setLoading(true);
+    setError('');
     try {
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/analytics/manager', {
@@ -42,12 +44,18 @@ export function ManagerDashboard() {
         }
       });
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setData(null);
+          setError('Manager analytics are available only to signed-in staff and admin accounts.');
+          return;
+        }
         throw new Error('Failed to fetch analytics');
       }
       const result = await res.json();
-      setData(result);
+      setData(result.data);
     } catch (err) {
       console.error('Error fetching analytics:', err);
+      setError('Unable to load analytics right now.');
     } finally {
       setLoading(false);
     }
@@ -198,6 +206,16 @@ export function ManagerDashboard() {
     return (
       <div className="flex items-center justify-center h-96">
         <RefreshCcw className="w-8 h-8 text-indigo-600 animate-spin" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="p-6">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {error}
+        </div>
       </div>
     );
   }

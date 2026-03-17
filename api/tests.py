@@ -17,7 +17,8 @@ import json
 
 from api.models import (
     User, Product, ProductVariant, Order, OrderItem,
-    Shift, Coupon, FlashSale, Category
+    Shift, Coupon, FlashSale, Category, StaffDetail, DeliveryZone, Setting, AuditLog,
+    KnowledgeBase
 )
 
 
@@ -251,6 +252,7 @@ class ShiftManagementTests(TestCase):
             name='Staff User',
             role='staff'
         )
+        self.client.force_authenticate(user=self.user)
 
     def test_no_open_shift_returns_null(self):
         """Test that current shift returns null when no shift is open."""
@@ -347,3 +349,739 @@ class ProductTests(TestCase):
         self.assertEqual(response.status_code, 200)
         result = response.json()
         self.assertEqual(result['flashSalePrice'], 1500)
+
+
+class RegistrationAndRoleTests(TestCase):
+    """Test role controls for registration and staff management."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin_user = User.objects.create_user(
+            id='admin-001',
+            username='admin@test.com',
+            email='admin@test.com',
+            password='pass1234',
+            name='Admin User',
+            role=User.ROLE_ADMIN,
+        )
+        self.customer_user = User.objects.create_user(
+            id='customer-001',
+            username='customer@test.com',
+            email='customer@test.com',
+            password='pass1234',
+            name='Customer User',
+            role=User.ROLE_CUSTOMER,
+        )
+
+    def test_public_register_defaults_to_customer(self):
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'newcustomer@test.com',
+                'password': 'pass1234',
+                'name': 'New Customer',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        created_user = User.objects.get(email='newcustomer@test.com')
+        self.assertEqual(created_user.role, User.ROLE_CUSTOMER)
+        self.assertFalse(created_user.is_staff)
+
+    def test_public_register_cannot_create_staff_role(self):
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'newstaff@test.com',
+                'password': 'pass1234',
+                'name': 'New Staff',
+                'role': User.ROLE_STAFF,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(User.objects.filter(email='newstaff@test.com').exists())
+
+    def test_admin_can_register_staff_role(self):
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'staffbyadmin@test.com',
+                'password': 'pass1234',
+                'name': 'Staff By Admin',
+                'role': User.ROLE_STAFF,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        created_user = User.objects.get(email='staffbyadmin@test.com')
+        self.assertEqual(created_user.role, User.ROLE_STAFF)
+        self.assertTrue(created_user.is_staff)
+        self.assertTrue(StaffDetail.objects.filter(user=created_user).exists())
+
+    def test_invalid_role_rejected(self):
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'badrole@test.com',
+                'password': 'pass1234',
+                'name': 'Bad Role',
+                'role': 'superadmin',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_non_admin_cannot_create_staff_record(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.post(
+            '/api/staff',
+            {
+                'email': 'staff1@test.com',
+                'password': 'pass1234',
+                'name': 'Staff One',
+                'role': User.ROLE_STAFF,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_create_staff_record(self):
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.post(
+            '/api/staff',
+            {
+                'email': 'staff2@test.com',
+                'password': 'pass1234',
+                'name': 'Staff Two',
+                'role': User.ROLE_STAFF,
+                'salary': 1000,
+                'status': 'Active',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        created_user = User.objects.get(email='staff2@test.com')
+        self.assertEqual(created_user.role, User.ROLE_STAFF)
+        self.assertTrue(StaffDetail.objects.filter(user=created_user).exists())
+        audit_log = AuditLog.objects.latest('id')
+        self.assertEqual(audit_log.action, 'staff.created')
+        self.assertIn('staff2@test.com', audit_log.details)
+
+
+class PermissionHardeningTests(TestCase):
+    """Test tightened API permissions for admin-facing endpoints."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin_user = User.objects.create_user(
+            id='perm-admin-001',
+            username='perm-admin@test.com',
+            email='perm-admin@test.com',
+            password='pass1234',
+            name='Perm Admin',
+            role=User.ROLE_ADMIN,
+        )
+        self.staff_user = User.objects.create_user(
+            id='perm-staff-001',
+            username='perm-staff@test.com',
+            email='perm-staff@test.com',
+            password='pass1234',
+            name='Perm Staff',
+            role=User.ROLE_STAFF,
+        )
+
+    def test_customers_requires_admin(self):
+        response = self.client.get(reverse('customers'))
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.get(reverse('customers'))
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.get(reverse('customers'))
+        self.assertEqual(response.status_code, 200)
+
+    def test_public_category_read_admin_write(self):
+        response = self.client.get('/api/categories')
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post('/api/categories', {'name': 'New Category'}, format='json')
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.post('/api/categories', {'id': 'cat-new', 'name': 'New Category'}, format='json')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'categories.created')
+
+        response = self.client.patch('/api/categories/cat-new', {'name': 'Updated Category'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'categories.updated')
+
+        response = self.client.delete('/api/categories/cat-new')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'categories.deleted')
+
+    def test_shift_endpoints_require_staff_or_admin(self):
+        self.client.force_authenticate(user=None)
+        response = self.client.get(reverse('current_shift'))
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.post(reverse('open_shift'), {'starting_cash': 1000}, format='json')
+        self.assertEqual(response.status_code, 200)
+
+    def test_inventory_reads_require_staff_or_admin(self):
+        response = self.client.get('/api/inventory/batches')
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.get('/api/inventory/batches')
+        self.assertEqual(response.status_code, 200)
+
+    def test_coupon_crud_is_admin_write_public_read(self):
+        coupon = Coupon.objects.create(
+            id='perm-coupon-001',
+            code='SPRING15',
+            type='percentage',
+            value=15,
+            is_active=True,
+        )
+
+        response = self.client.get('/api/coupons')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        results = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(results), 1)
+
+        response = self.client.post(
+            '/api/coupons',
+            {'code': 'NEW10', 'type': 'percentage', 'value': 10},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.put(
+            f'/api/coupons/{coupon.id}',
+            {'code': 'SPRING20', 'type': 'percentage', 'value': 20},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.post(
+            '/api/coupons',
+            {'code': 'NEW10', 'type': 'percentage', 'value': 10},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'coupons.created')
+
+        created_id = response.json()['id']
+        response = self.client.patch(
+            f'/api/coupons/{created_id}',
+            {'is_active': False},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'coupons.updated')
+
+        response = self.client.delete(f'/api/coupons/{created_id}')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'coupons.deleted')
+
+    def test_delivery_zone_crud_is_admin_write_public_read(self):
+        zone = DeliveryZone.objects.create(
+            name='Central',
+            region='Central',
+            base_fee=150,
+            min_order=1000,
+            is_active=True,
+        )
+
+        response = self.client.get('/api/delivery-zones')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        results = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(results), 1)
+
+        response = self.client.post(
+            '/api/delivery-zones',
+            {'name': 'North', 'region': 'North', 'base_fee': 200, 'min_order': 1200},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.put(
+            f'/api/delivery-zones/{zone.id}',
+            {'name': 'Central Updated', 'region': 'Central', 'base_fee': 175, 'min_order': 1000, 'is_active': True},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.post(
+            '/api/delivery-zones',
+            {'name': 'North', 'region': 'North', 'base_fee': 200, 'min_order': 1200},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'delivery_zones.created')
+
+        created_id = response.json()['id']
+        response = self.client.patch(
+            f'/api/delivery-zones/{created_id}',
+            {'is_active': False},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'delivery_zones.updated')
+
+        response = self.client.delete(f'/api/delivery-zones/{created_id}')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'delivery_zones.deleted')
+
+    def test_product_crud_writes_audit_logs(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.post(
+            '/api/products',
+            {'id': 'prod-audit-001', 'name': 'Audit Product', 'price': 1000, 'stock': 5, 'category': 'Electronics'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'products.created')
+
+        response = self.client.patch(
+            '/api/products/prod-audit-001',
+            {'name': 'Audit Product Updated'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'products.updated')
+
+        response = self.client.delete('/api/products/prod-audit-001')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'products.deleted')
+
+    def test_flash_sale_crud_writes_audit_logs(self):
+        product = Product.objects.create(
+            id='prod-flash-audit',
+            name='Flash Audit Product',
+            price=2000,
+            stock=10,
+        )
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.post(
+            '/api/flash-sales',
+            {'id': 'fs-audit-001', 'product': product.id, 'discount_price': 1500, 'is_active': True},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'flash_sales.created')
+
+        response = self.client.patch(
+            '/api/flash-sales/fs-audit-001',
+            {'discount_price': 1400},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'flash_sales.updated')
+
+        response = self.client.delete('/api/flash-sales/fs-audit-001')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'flash_sales.deleted')
+
+    def test_knowledge_base_crud_writes_audit_logs(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.post(
+            '/api/knowledge-base',
+            {'id': 'kb-audit-001', 'question': 'How do I return an order?', 'answer': 'Contact support.', 'keywords': 'return,order'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'knowledge_base.created')
+
+        response = self.client.patch(
+            '/api/knowledge-base/kb-audit-001',
+            {'answer': 'Contact support within 7 days.'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'knowledge_base.updated')
+
+        response = self.client.delete('/api/knowledge-base/kb-audit-001')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(AuditLog.objects.latest('id').action, 'knowledge_base.deleted')
+
+    def test_marketing_settings_are_seeded_and_publicly_readable(self):
+        response = self.client.get('/api/settings')
+        self.assertEqual(response.status_code, 200)
+
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        keyed_rows = {row['key']: row['value'] for row in rows}
+        self.assertIn('enableGuestCheckout', keyed_rows)
+        self.assertIn('enableCOD', keyed_rows)
+        self.assertIn('freeShippingThreshold', keyed_rows)
+        self.assertEqual(json.loads(keyed_rows['enableGuestCheckout']), True)
+        self.assertEqual(json.loads(keyed_rows['enableCOD']), True)
+        self.assertEqual(json.loads(keyed_rows['freeShippingThreshold']), 500000)
+
+        slides_response = self.client.get('/api/settings/marketing_slides')
+        news_response = self.client.get('/api/settings/marketing_news')
+        self.assertEqual(slides_response.status_code, 200)
+        self.assertEqual(news_response.status_code, 200)
+
+        slides = json.loads(slides_response.json()['value'])
+        news_items = json.loads(news_response.json()['value'])
+        self.assertGreaterEqual(len(slides), 1)
+        self.assertGreaterEqual(len(news_items), 1)
+
+    def test_marketing_settings_are_admin_write_only(self):
+        response = self.client.put(
+            '/api/settings/marketing_slides',
+            {'key': 'marketing_slides', 'value': json.dumps([{'id': 1, 'title': 'Blocked'}])},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.put(
+            '/api/settings/marketing_slides',
+            {'key': 'marketing_slides', 'value': json.dumps([{'id': 1, 'title': 'Blocked'}])},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        updated_payload = json.dumps([
+            {
+                'id': 99,
+                'title': 'Admin Slide',
+                'subtitle': 'Updated',
+                'description': 'Saved from test',
+                'cta': 'Shop',
+                'image': 'https://example.com/test.jpg',
+                'color': 'from-slate-700 to-slate-900',
+            }
+        ])
+        response = self.client.put(
+            '/api/settings/marketing_slides',
+            {'key': 'marketing_slides', 'value': updated_payload},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Setting.objects.get(key='marketing_slides').value, updated_payload)
+
+    def test_settings_put_uses_lookup_key_when_payload_omits_key(self):
+        self.client.force_authenticate(user=self.admin_user)
+        updated_payload = json.dumps([
+            {'id': 100, 'content': 'Lookup Key Works', 'active': True}
+        ])
+
+        response = self.client.put(
+            '/api/settings/marketing_news',
+            {'value': updated_payload},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['key'], 'marketing_news')
+        self.assertEqual(Setting.objects.get(key='marketing_news').value, updated_payload)
+
+    def test_invalid_marketing_slides_payload_is_rejected(self):
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.put(
+            '/api/settings/marketing_slides',
+            {'value': json.dumps([{'id': 1, 'title': 'Broken Slide'}])},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('value', response.json())
+
+    def test_duplicate_marketing_news_ids_are_rejected(self):
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.put(
+            '/api/settings/marketing_news',
+            {'value': json.dumps([
+                {'id': 1, 'content': 'First', 'active': True},
+                {'id': 1, 'content': 'Duplicate', 'active': False},
+            ])},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('value', response.json())
+
+    def test_invalid_core_setting_type_is_rejected(self):
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.put(
+            '/api/settings/enableCOD',
+            {'value': json.dumps('false')},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('value', response.json())
+
+    def test_setting_updates_create_audit_log(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.put(
+            '/api/settings/enableCOD',
+            {'value': json.dumps(False)},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        audit_log = AuditLog.objects.latest('id')
+        self.assertEqual(audit_log.user, self.admin_user)
+        self.assertEqual(audit_log.action, 'settings.updated')
+        self.assertIn('enableCOD', audit_log.details)
+
+    def test_audit_logs_require_admin_and_list_recent_events(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+
+        response = self.client.get('/api/audit-logs')
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.get('/api/audit-logs')
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.get('/api/audit-logs')
+        self.assertEqual(response.status_code, 200)
+
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertGreaterEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'settings.updated')
+        self.assertEqual(rows[0]['userName'], 'Perm Admin')
+
+    def test_audit_logs_support_scope_action_search_and_actor_filters(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "SPRING20".',
+            ip_address='127.0.0.1',
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/audit-logs?action=coupons.created')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'coupons.created')
+
+        response = self.client.get('/api/audit-logs?scope=coupons')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'coupons.created')
+
+        response = self.client.get('/api/audit-logs?search=SPRING20')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 1)
+        self.assertIn('SPRING20', rows[0]['details'])
+
+        response = self.client.get('/api/audit-logs?actor=perm-admin@test.com')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['userName'] == 'Perm Admin' for row in rows))
+
+        AuditLog.objects.create(
+            user=None,
+            action='settings.updated',
+            details='System touched a setting.',
+            ip_address='127.0.0.1',
+        )
+        response = self.client.get('/api/audit-logs?actor=system')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['userName'], 'System')
+
+    def test_audit_logs_support_days_filter(self):
+        recent_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        older_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "OLD15".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.filter(id=older_log.id).update(
+            timestamp=timezone.now() - timedelta(days=10)
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/audit-logs?days=7')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        ids = {row['id'] for row in rows}
+        self.assertIn(recent_log.id, ids)
+        self.assertNotIn(older_log.id, ids)
+
+    def test_audit_logs_support_date_range_filters(self):
+        middle_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        older_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "OLDER".',
+            ip_address='127.0.0.1',
+        )
+        newer_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.updated',
+            details='Updated coupon "NEWER".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.filter(id=older_log.id).update(
+            timestamp=timezone.now() - timedelta(days=10)
+        )
+        AuditLog.objects.filter(id=middle_log.id).update(
+            timestamp=timezone.now() - timedelta(days=4)
+        )
+        AuditLog.objects.filter(id=newer_log.id).update(
+            timestamp=timezone.now() - timedelta(days=1)
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+
+        date_from = (timezone.now() - timedelta(days=5)).date().isoformat()
+        date_to = (timezone.now() - timedelta(days=2)).date().isoformat()
+        response = self.client.get(f'/api/audit-logs?date_from={date_from}&date_to={date_to}')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        ids = {row['id'] for row in rows}
+        self.assertIn(middle_log.id, ids)
+        self.assertNotIn(older_log.id, ids)
+        self.assertNotIn(newer_log.id, ids)
+
+    def test_audit_logs_support_page_size_query_param(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "SPRING20".',
+            ip_address='127.0.0.1',
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/audit-logs?page_size=1')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['count'], 2)
+        self.assertEqual(len(payload['results']), 1)
+
+    def test_audit_logs_support_timestamp_ordering(self):
+        newer_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        older_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "SPRING20".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.filter(id=older_log.id).update(
+            timestamp=timezone.now() - timedelta(days=3)
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/audit-logs?ordering=timestamp')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(rows[0]['id'], older_log.id)
+        self.assertEqual(rows[1]['id'], newer_log.id)
+
+        response = self.client.get('/api/audit-logs?ordering=-timestamp')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(rows[0]['id'], newer_log.id)
+        self.assertEqual(rows[1]['id'], older_log.id)
+
+    def test_audit_logs_export_supports_filters_and_formats(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='coupons.created',
+            details='Created coupon "SPRING20".',
+            ip_address='127.0.0.1',
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+        export_url = reverse('audit_logs_export')
+
+        response = self.client.get(f'{export_url}?action=coupons.created&export_format=json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('application/json'))
+        self.assertIn('attachment; filename="prostore-audit-logs-', response['Content-Disposition'])
+        payload = json.loads(response.content.decode('utf-8'))
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]['action'], 'coupons.created')
+
+        response = self.client.get(f'{export_url}?scope=coupons&action=coupons.created&export_format=csv')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/csv'))
+        self.assertIn('attachment; filename="prostore-audit-logs-', response['Content-Disposition'])
+        content = response.content.decode('utf-8')
+        self.assertIn('timestamp,action,details,userName,ip_address', content)
+        self.assertIn('coupons.created', content)

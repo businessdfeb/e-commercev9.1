@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Zap, Plus, Trash2, Star, ShoppingBag, Truck, MapPin, Edit, Save, X, Clock, Image as ImageIcon, Newspaper, ChevronLeft, ChevronRight, TrendingUp
+  Zap, Plus, Trash2, Star, ShoppingBag, Truck, MapPin, Edit, Save, X, Clock, Image as ImageIcon, Newspaper, ChevronLeft, ChevronRight, TrendingUp, RotateCcw, Download, Upload, Search
 } from 'lucide-react';
 import { Product, DeliveryZone } from '../../types';
 import { mockProducts } from '../../mockData';
@@ -8,13 +8,22 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge } from './AdminShared';
 import { useMarketing, Slide, NewsItem } from '../MarketingContext';
 import { useProducts } from '../ProductContext';
+import { validateNewsImport, validateSlidesImport } from '../../utils/marketingImport';
+import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
+import { useSettings } from '../../components/SettingsContext';
 
 export function FlashSaleView() {
   const { t } = useLanguage();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('flash-sales'));
   const { flashSales, products, addFlashSale, updateFlashSale, deleteFlashSale } = useProducts();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<any>(null);
+  const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
   const [newSale, setNewSale] = useState({ product_id: '', discount_price: 0, start_time: '', end_time: '' });
+  const filteredFlashSales = flashSales.filter((sale) => {
+    const product = products.find((item) => item.id === sale.product_id);
+    return `${product?.name || ''} ${sale.status || ''}`.toLowerCase().includes(searchQuery.toLowerCase());
+  });
 
   const handleAddSale = (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,8 +72,21 @@ export function FlashSaleView() {
         <KpiCard title={t('avgDiscount')} value="15%" trend="0%" isPositive={true} />
       </div>
 
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative w-full md:w-80">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
+          />
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-4">
-        {flashSales.map(sale => {
+        {filteredFlashSales.map(sale => {
           const product = products.find(p => p.id === sale.product_id);
           return (
             <div key={sale.id} className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-all group">
@@ -250,21 +272,25 @@ export function ShowcaseView() {
   );
 }
 
-import { useSettings } from '../../components/SettingsContext';
-
 export function DeliveryView() {
   const { t } = useLanguage();
-  const { deliveryZones, addDeliveryZone, updateDeliveryZone, deleteDeliveryZone } = useSettings();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('logistics'));
+  const { deliveryZones, deliveryZonesError, addDeliveryZone, updateDeliveryZone, deleteDeliveryZone } = useSettings();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingZone, setEditingZone] = useState<DeliveryZone | null>(null);
+  const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
   const [newZone, setNewZone] = useState<Partial<DeliveryZone>>({ name: '', fee: 0, minOrder: 0, status: 'Active' });
+  const filteredDeliveryZones = deliveryZones.filter((zone) =>
+    zone.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    zone.status.toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
-  const handleAddZone = (e: React.FormEvent) => {
+  const handleAddZone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editingZone) {
-      updateDeliveryZone({ ...editingZone, ...newZone } as DeliveryZone);
+      await updateDeliveryZone({ ...editingZone, ...newZone } as DeliveryZone);
     } else {
-      addDeliveryZone({ ...newZone, id: Date.now().toString() } as DeliveryZone);
+      await addDeliveryZone({ ...newZone, id: Date.now().toString() } as DeliveryZone);
     }
     setIsAddModalOpen(false);
     setEditingZone(null);
@@ -282,9 +308,9 @@ export function DeliveryView() {
     setIsAddModalOpen(true);
   };
 
-  const deleteZoneHandler = (id: string) => {
+  const deleteZoneHandler = async (id: string) => {
     if (!confirm('Delete this delivery zone?')) return;
-    deleteDeliveryZone(id);
+    await deleteDeliveryZone(id);
   };
 
   return (
@@ -300,7 +326,25 @@ export function DeliveryView() {
         }
       />
 
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative w-full md:w-80">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
+          />
+        </div>
+      </div>
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+        {deliveryZonesError && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            {deliveryZonesError}
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-slate-50 border-b border-slate-200">
@@ -313,7 +357,7 @@ export function DeliveryView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {deliveryZones.map((zone) => (
+              {filteredDeliveryZones.map((zone) => (
                 <tr key={zone.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
@@ -396,10 +440,13 @@ export function DeliveryView() {
 
 export function SlideShowView() {
   const { t } = useLanguage();
-  const { slides, addSlide, updateSlide, deleteSlide } = useMarketing();
+  const { slides, marketingError, resetSlidesToDefaults, replaceSlides, addSlide, updateSlide, deleteSlide } = useMarketing();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingSlide, setEditingSlide] = useState<Slide | null>(null);
   const [selectedColor, setSelectedColor] = useState("from-blue-600 to-indigo-600");
+  const [saveNotice, setSaveNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const importInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const colorOptions = [
     { name: "Blue", value: "from-blue-600 to-indigo-600" },
@@ -410,7 +457,7 @@ export function SlideShowView() {
     { name: "Dark", value: "from-slate-700 to-slate-900" },
   ];
 
-  const handleSaveSlide = (e: React.FormEvent) => {
+  const handleSaveSlide = async (e: React.FormEvent) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget as HTMLFormElement);
     
@@ -424,9 +471,9 @@ export function SlideShowView() {
     };
 
     if (editingSlide) {
-      updateSlide({ ...editingSlide, ...slideData });
+      await updateSlide({ ...editingSlide, ...slideData });
     } else {
-      addSlide(slideData);
+      await addSlide(slideData);
     }
     setIsAddModalOpen(false);
     setEditingSlide(null);
@@ -444,6 +491,50 @@ export function SlideShowView() {
     setIsAddModalOpen(true);
   };
 
+  const handleResetSlides = async () => {
+    setActionError('');
+    await resetSlidesToDefaults();
+    setSaveNotice('Slideshow reset to defaults.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleExportSlides = () => {
+    setActionError('');
+    const blob = new Blob([JSON.stringify(slides, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prostore-slides-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setSaveNotice('Slides exported.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleImportSlidesClick = () => {
+    setActionError('');
+    importInputRef.current?.click();
+  };
+
+  const handleImportSlides = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    try {
+      setActionError('');
+      const parsed = JSON.parse(await file.text());
+      await replaceSlides(validateSlidesImport(parsed));
+      setSaveNotice('Slides imported.');
+      setTimeout(() => setSaveNotice(''), 2000);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to import slides right now.');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
   return (
     <div id="slideshow-view" className="space-y-6 animate-in fade-in duration-300">
       <ViewHeader 
@@ -451,11 +542,35 @@ export function SlideShowView() {
         description={t('slideshowDesc')}
         icon={ImageIcon}
         actions={
-          <button onClick={openAddModal} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
-            <Plus className="w-4 h-4" /> {t('addSlide')}
-          </button>
+          <div className="flex items-center gap-3">
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json"
+              className="hidden"
+              onChange={handleImportSlides}
+            />
+            <button onClick={handleExportSlides} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <Download className="w-4 h-4" /> Export slides
+            </button>
+            <button onClick={handleImportSlidesClick} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <Upload className="w-4 h-4" /> Import slides
+            </button>
+            <button onClick={() => void handleResetSlides()} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <RotateCcw className="w-4 h-4" /> Reset slides
+            </button>
+            <button onClick={openAddModal} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
+              <Plus className="w-4 h-4" /> {t('addSlide')}
+            </button>
+          </div>
         }
       />
+
+      {(marketingError || actionError || saveNotice) && (
+        <div className={`rounded-xl px-4 py-3 text-sm ${(marketingError || actionError) ? 'border border-amber-200 bg-amber-50 text-amber-800' : 'border border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+          {marketingError || actionError || saveNotice}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-8">
         {/* Preview Section */}
@@ -535,7 +650,7 @@ export function SlideShowView() {
                       <button onClick={() => openEditModal(slide)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors">
                         <Edit className="w-4 h-4" />
                       </button>
-                      <button onClick={() => deleteSlide(slide.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors">
+                      <button onClick={() => void deleteSlide(slide.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -604,11 +719,14 @@ export function SlideShowView() {
 
 export function NewsView() {
   const { t } = useLanguage();
-  const { newsItems, addNewsItem, updateNewsItem, deleteNewsItem } = useMarketing();
+  const { newsItems, marketingError, resetNewsToDefaults, replaceNewsItems, addNewsItem, updateNewsItem, deleteNewsItem } = useMarketing();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingNews, setEditingNews] = useState<NewsItem | null>(null);
+  const [saveNotice, setSaveNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const importInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const handleSaveNews = (e: React.FormEvent) => {
+  const handleSaveNews = async (e: React.FormEvent) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget as HTMLFormElement);
     const newsData = {
@@ -617,16 +735,60 @@ export function NewsView() {
     };
 
     if (editingNews) {
-      updateNewsItem({ ...editingNews, ...newsData });
+      await updateNewsItem({ ...editingNews, ...newsData });
     } else {
-      addNewsItem(newsData);
+      await addNewsItem(newsData);
     }
     setIsAddModalOpen(false);
     setEditingNews(null);
   };
 
-  const toggleStatus = (item: NewsItem) => {
-    updateNewsItem({ ...item, active: !item.active });
+  const toggleStatus = async (item: NewsItem) => {
+    await updateNewsItem({ ...item, active: !item.active });
+  };
+
+  const handleResetNews = async () => {
+    setActionError('');
+    await resetNewsToDefaults();
+    setSaveNotice('News ticker reset to defaults.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleExportNews = () => {
+    setActionError('');
+    const blob = new Blob([JSON.stringify(newsItems, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prostore-news-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setSaveNotice('News exported.');
+    setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  const handleImportNewsClick = () => {
+    setActionError('');
+    importInputRef.current?.click();
+  };
+
+  const handleImportNews = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    try {
+      setActionError('');
+      const parsed = JSON.parse(await file.text());
+      await replaceNewsItems(validateNewsImport(parsed));
+      setSaveNotice('News imported.');
+      setTimeout(() => setSaveNotice(''), 2000);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to import news right now.');
+    } finally {
+      event.target.value = '';
+    }
   };
 
   return (
@@ -636,13 +798,36 @@ export function NewsView() {
         description={t('newsDesc')}
         icon={Newspaper}
         actions={
-          <button onClick={() => { setEditingNews(null); setIsAddModalOpen(true); }} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
-            <Plus className="w-4 h-4" /> {t('addNews')}
-          </button>
+          <div className="flex items-center gap-3">
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json"
+              className="hidden"
+              onChange={handleImportNews}
+            />
+            <button onClick={handleExportNews} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <Download className="w-4 h-4" /> Export news
+            </button>
+            <button onClick={handleImportNewsClick} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <Upload className="w-4 h-4" /> Import news
+            </button>
+            <button onClick={() => void handleResetNews()} className="bg-white text-slate-700 px-5 py-2 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-50 transition-all flex items-center gap-2">
+              <RotateCcw className="w-4 h-4" /> Reset news
+            </button>
+            <button onClick={() => { setEditingNews(null); setIsAddModalOpen(true); }} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
+              <Plus className="w-4 h-4" /> {t('addNews')}
+            </button>
+          </div>
         }
       />
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+        {(marketingError || actionError || saveNotice) && (
+          <div className={`border-b px-4 py-3 text-sm ${(marketingError || actionError) ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+            {marketingError || actionError || saveNotice}
+          </div>
+        )}
         <table className="w-full text-left text-sm whitespace-nowrap">
           <thead className="bg-slate-50 border-b border-slate-200">
             <tr>
@@ -656,7 +841,7 @@ export function NewsView() {
               <tr key={item.id} className="hover:bg-slate-50 transition-colors">
                 <td className="px-6 py-4 text-slate-900 font-medium">{item.content}</td>
                 <td className="px-6 py-4">
-                  <button onClick={() => toggleStatus(item)} className="focus:outline-none hover:opacity-80 transition-opacity">
+                  <button onClick={() => void toggleStatus(item)} className="focus:outline-none hover:opacity-80 transition-opacity">
                     <StatusBadge status={item.active ? 'Active' : 'Inactive'} />
                   </button>
                 </td>
@@ -665,7 +850,7 @@ export function NewsView() {
                     <button onClick={() => { setEditingNews(item); setIsAddModalOpen(true); }} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors">
                       <Edit className="w-4 h-4" />
                     </button>
-                    <button onClick={() => deleteNewsItem(item.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors">
+                    <button onClick={() => void deleteNewsItem(item.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>

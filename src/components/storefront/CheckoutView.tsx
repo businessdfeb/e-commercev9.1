@@ -5,17 +5,24 @@ import { loadStripe } from '@stripe/stripe-js';
 import { Elements } from '@stripe/react-stripe-js';
 import { StripePaymentForm } from './StripePaymentForm';
 import { CartItem, UserProfile } from '../../types';
+import {
+  getCheckoutSettingsState,
+  getDefaultCheckoutPaymentMethod,
+  getShippingFee,
+  normalizeSelectedPayment,
+} from '../../utils/checkoutSettings';
 
 const STRIPE_KEY = import.meta.env.VITE_STRIPE_PUBLIC_KEY;
-if (!STRIPE_KEY) {
-  console.warn("Stripe public key is missing. Please set VITE_STRIPE_PUBLIC_KEY in your environment variables.");
-}
 const stripePromise = STRIPE_KEY ? loadStripe(STRIPE_KEY) : null;
 
 export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings }: { cart: CartItem[], subtotal: number, onBack: () => void, onSuccess: (orderId: string) => void, user?: UserProfile, settings?: any }) {
+  const checkoutSettings = getCheckoutSettingsState(settings, Boolean(stripePromise));
+  const { shippingEnabled, stripeEnabled, codEnabled, freeShippingThreshold, taxRate } = checkoutSettings;
+  const defaultPaymentMethod = getDefaultCheckoutPaymentMethod(checkoutSettings);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'shipping' | 'pickup'>(
-    settings?.enable_shipping === false ? 'pickup' : 'shipping'
+    shippingEnabled ? 'shipping' : 'pickup'
   );
   const [selectedAddressId, setSelectedAddressId] = useState<string | 'new'>(
     user?.addresses?.find((a: any) => a.isDefaultShipping)?.id || (user?.addresses?.[0]?.id) || 'new'
@@ -24,7 +31,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
   const [selectedBillingAddressId, setSelectedBillingAddressId] = useState<string | 'new'>(
     user?.addresses?.find((a: any) => a.isDefaultBilling)?.id || (user?.addresses?.[0]?.id) || 'new'
   );
-  const [selectedPayment, setSelectedPayment] = useState('Card');
+  const [selectedPayment, setSelectedPayment] = useState(defaultPaymentMethod);
   const [clientSecret, setClientSecret] = useState<string | null>(null);
 
   // Coupon State
@@ -34,22 +41,33 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
   const [isCheckingCoupon, setIsCheckingCoupon] = useState(false);
   const [pointsToRedeem, setPointsToRedeem] = useState(0);
   const [redeemPointsInput, setRedeemPointsInput] = useState('');
-
   useEffect(() => {
-    if (settings?.enable_shipping === false && deliveryMethod === 'shipping') {
+    if (!shippingEnabled && deliveryMethod === 'shipping') {
       setDeliveryMethod('pickup');
     }
-  }, [settings, deliveryMethod]);
+  }, [shippingEnabled, deliveryMethod]);
+
+  useEffect(() => {
+    if (selectedPayment === 'Card' && (!stripeEnabled || !stripePromise)) {
+      setSelectedPayment(getDefaultCheckoutPaymentMethod(checkoutSettings));
+      return;
+    }
+
+    const normalizedPayment = normalizeSelectedPayment(selectedPayment, checkoutSettings);
+    if (normalizedPayment !== selectedPayment) {
+      setSelectedPayment(normalizedPayment);
+    }
+  }, [selectedPayment, stripeEnabled, codEnabled, checkoutSettings]);
   
   // Auto Calculate
-  const shippingFee = deliveryMethod === 'pickup' ? 0 : (subtotal > 1000 ? 0 : 50);
-  const vat = subtotal * 0.07;
+  const shippingFee = getShippingFee({ deliveryMethod, subtotal, checkoutSettings });
+  const vat = subtotal * taxRate;
   const discount = appliedCoupon ? appliedCoupon.discount : 0;
   const totalBeforePoints = Math.max(0, subtotal + shippingFee + vat - discount);
   const total = Math.max(0, totalBeforePoints - pointsToRedeem);
 
   useEffect(() => {
-    if (selectedPayment === 'Card') {
+    if (selectedPayment === 'Card' && stripePromise && stripeEnabled) {
       const token = localStorage.getItem('prostore_token');
       fetch("/api/create-payment-intent", {
         method: "POST",
@@ -68,8 +86,10 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         .then((res) => res.json())
         .then((data) => setClientSecret(data.clientSecret))
         .catch(err => console.error("Error creating payment intent:", err));
+    } else if (selectedPayment !== 'Card') {
+      setClientSecret(null);
     }
-  }, [selectedPayment, total, cart, appliedCoupon, pointsToRedeem, user, deliveryMethod]);
+  }, [selectedPayment, total, cart, appliedCoupon, pointsToRedeem, user, deliveryMethod, stripeEnabled]);
 
   const handleApplyCoupon = async () => {
     if (!couponCode.trim()) return;
@@ -86,10 +106,10 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         },
         body: JSON.stringify({ code: couponCode, cartTotal: subtotal })
       });
-      
+
       const data = await res.json();
-      
-      if (data.valid) {
+
+      if (res.ok && data.valid) {
         setAppliedCoupon({
           code: data.coupon.code,
           discount: data.discount,
@@ -98,24 +118,13 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         });
         setCouponCode('');
       } else {
-        setCouponError(data.message);
+        setCouponError(data.message || 'Unable to apply this coupon right now.');
         setAppliedCoupon(null);
       }
     } catch (error) {
       console.error('Error validating coupon:', error);
-      // Mock fallback
-      if (couponCode.toUpperCase() === 'WELCOME10') {
-        setAppliedCoupon({
-          code: 'WELCOME10',
-          discount: subtotal * 0.1,
-          type: 'percentage',
-          value: 10
-        });
-        setCouponCode('');
-      } else {
-        setCouponError('Invalid coupon code');
-        setAppliedCoupon(null);
-      }
+      setCouponError('Unable to validate coupon right now. Please try again.');
+      setAppliedCoupon(null);
     } finally {
       setIsCheckingCoupon(false);
     }
@@ -131,6 +140,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
     e.preventDefault();
     
     setIsProcessing(true);
+    setCheckoutError('');
     
     try {
       const form = e.target as HTMLFormElement;
@@ -227,11 +237,8 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
       }, 1500);
     } catch (error: any) {
       console.error(error);
-      // Fallback to mock order placement
-      setTimeout(() => {
-        setIsProcessing(false);
-        onSuccess(`ORD-${Math.floor(Math.random() * 1000000)}`);
-      }, 1500);
+      setCheckoutError(error?.message || 'Unable to place your order right now. Please try again.');
+      setIsProcessing(false);
     }
   };
 
@@ -250,6 +257,11 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
               {user ? 'Customer Information' : 'Guest Checkout'}
               {user && <span className="text-sm font-normal text-slate-500 ml-2">(Member: {user.name})</span>}
             </h2>
+            {checkoutError && (
+              <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {checkoutError}
+              </div>
+            )}
             {/* Loyalty Points */}
             {user && user.points > 0 && (
               <div className="bg-indigo-50 p-4 rounded border border-indigo-100 mb-6">
@@ -306,7 +318,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
             <form id="checkout-form" onSubmit={handlePay} className="space-y-5">
               
               {/* Delivery Method Selection */}
-              {settings?.enable_shipping !== false ? (
+              {shippingEnabled ? (
                 <div className="grid grid-cols-2 gap-4 mb-6">
                   <button
                     type="button"
@@ -625,7 +637,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
                       </div>
                       <p className="text-xs text-slate-500">Secure payment via Stripe</p>
                       
-                      {selectedPayment === 'Card' && clientSecret && stripePromise && (
+                      {selectedPayment === 'Card' && stripeEnabled && clientSecret && stripePromise && (
                         <div className="mt-4 p-4 border border-indigo-100 rounded-xl bg-white shadow-sm" onClick={(e) => e.stopPropagation()}>
                           <Elements stripe={stripePromise} options={{ clientSecret }}>
                             <StripePaymentForm amount={total} onSuccess={(paymentIntent) => {
@@ -634,9 +646,9 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
                           </Elements>
                         </div>
                       )}
-                      {selectedPayment === 'Card' && !stripePromise && (
+                      {selectedPayment === 'Card' && (!stripeEnabled || !stripePromise) && (
                         <div className="mt-4 p-4 border border-amber-200 rounded-xl bg-amber-50 text-sm text-amber-800">
-                          Card payments are unavailable until `VITE_STRIPE_PUBLIC_KEY` is configured.
+                          Card payments are unavailable until Stripe is enabled and `VITE_STRIPE_PUBLIC_KEY` is configured.
                         </div>
                       )}
                     </div>
@@ -681,23 +693,25 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
                   </label>
 
                   {/* Cash on Delivery */}
-                  <label className={`flex items-start gap-4 p-4 border rounded-xl cursor-pointer transition-all ${selectedPayment === 'Cash' ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'}`}>
-                    <input 
-                      type="radio" 
-                      name="paymentMethod" 
-                      value="Cash" 
-                      checked={selectedPayment === 'Cash'} 
-                      onChange={() => setSelectedPayment('Cash')}
-                      className="mt-1 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <div className="flex-1">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-bold text-sm text-slate-900">Cash on Delivery (COD)</span>
-                        <CreditCard className="w-5 h-5 text-slate-400" />
+                  {codEnabled && (
+                    <label className={`flex items-start gap-4 p-4 border rounded-xl cursor-pointer transition-all ${selectedPayment === 'Cash' ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'}`}>
+                      <input 
+                        type="radio" 
+                        name="paymentMethod" 
+                        value="Cash" 
+                        checked={selectedPayment === 'Cash'} 
+                        onChange={() => setSelectedPayment('Cash')}
+                        className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <div className="flex-1">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-bold text-sm text-slate-900">Cash on Delivery (COD)</span>
+                          <CreditCard className="w-5 h-5 text-slate-400" />
+                        </div>
+                        <p className="text-xs text-slate-500">Pay when you receive your items</p>
                       </div>
-                      <p className="text-xs text-slate-500">Pay when you receive your items</p>
-                    </div>
-                  </label>
+                    </label>
+                  )}
                 </div>
 
                 <input type="hidden" name="payment" value={selectedPayment} />
@@ -740,14 +754,14 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
                 <span>ยอดรวมสินค้า</span>
                 <span>฿{subtotal.toLocaleString()}</span>
               </div>
-              {(settings?.enable_shipping !== false || deliveryMethod !== 'pickup') && (
+              {(shippingEnabled || deliveryMethod !== 'pickup') && (
                 <div className="flex justify-between text-gray-600">
-                  <span>ค่าจัดส่ง {deliveryMethod === 'pickup' ? '(รับที่ร้าน)' : (shippingFee === 0 && <span className="text-xs text-green-600 bg-green-50 px-2 py-0.5 rounded-full ml-1">ฟรีเมื่อซื้อครบ 1,000฿</span>)}</span>
+                  <span>ค่าจัดส่ง {deliveryMethod === 'pickup' ? '(รับที่ร้าน)' : (shippingFee === 0 && <span className="text-xs text-green-600 bg-green-50 px-2 py-0.5 rounded-full ml-1">ฟรีเมื่อซื้อครบ {freeShippingThreshold.toLocaleString()}฿</span>)}</span>
                   <span>{shippingFee === 0 ? 'ฟรี' : `฿${shippingFee}`}</span>
                 </div>
               )}
               <div className="flex justify-between text-gray-600">
-                <span>ภาษีมูลค่าเพิ่ม (VAT 7%)</span>
+                <span>ภาษีมูลค่าเพิ่ม (VAT {(taxRate * 100).toLocaleString()}%)</span>
                 <span>฿{vat.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
               </div>
               {discount > 0 && (

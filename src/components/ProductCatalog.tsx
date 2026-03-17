@@ -8,12 +8,22 @@ import { Product, Category, ProductVariant, ProductImage } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 
 import { useProducts } from './ProductContext';
+import { consumeAdminNavigationContext } from '../utils/adminNavigation';
 
 export default function ProductCatalog() {
   const { t } = useLanguage();
   const { products, categories, addProduct, updateProduct, deleteProduct, addCategory, updateCategory, deleteCategory } = useProducts();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('pim'));
   const [activeTab, setActiveTab] = useState<'products' | 'categories'>('products');
   const [loading, setLoading] = useState(false);
+  const initialSearch = navigationContext?.search || '';
+  const initialSubTab = navigationContext?.subTab;
+
+  useEffect(() => {
+    if (initialSubTab === 'products' || initialSubTab === 'categories') {
+      setActiveTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   return (
     <div className="space-y-6">
@@ -40,8 +50,8 @@ export default function ProductCatalog() {
         </div>
       ) : (
         <>
-          {activeTab === 'products' && <ProductList products={products} categories={categories} onRefresh={() => {}} onAdd={addProduct} onUpdate={updateProduct} onDelete={deleteProduct} />}
-          {activeTab === 'categories' && <CategoryManager categories={categories} onRefresh={() => {}} onAdd={addCategory} onUpdate={updateCategory} onDelete={deleteCategory} />}
+          {activeTab === 'products' && <ProductList initialSearch={initialSearch} products={products} categories={categories} onRefresh={() => {}} onAdd={addProduct} onUpdate={updateProduct} onDelete={deleteProduct} />}
+          {activeTab === 'categories' && <CategoryManager initialSearch={initialSearch} categories={categories} onRefresh={() => {}} onAdd={addCategory} onUpdate={updateCategory} onDelete={deleteCategory} />}
         </>
       )}
     </div>
@@ -50,11 +60,17 @@ export default function ProductCatalog() {
 
 // --- Product List Component ---
 
-function ProductList({ products, categories, onRefresh, onAdd, onUpdate, onDelete }: { products: Product[], categories: Category[], onRefresh: () => void, onAdd: (p: Product) => void, onUpdate: (p: Product) => void, onDelete: (id: string) => void }) {
+function ProductList({ initialSearch, products, categories, onRefresh, onAdd, onUpdate, onDelete }: { initialSearch?: string, products: Product[], categories: Category[], onRefresh: () => void, onAdd: (p: Product) => void, onUpdate: (p: Product) => void, onDelete: (id: string) => void }) {
   const { t } = useLanguage();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearch || '');
+
+  useEffect(() => {
+    if (initialSearch) {
+      setSearchQuery(initialSearch);
+    }
+  }, [initialSearch]);
 
   const filteredProducts = products.filter(p => 
     p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -589,11 +605,18 @@ function ProductModal({ product, categories, onClose, onSave }: { product: Produ
 
 // --- Category Manager Component ---
 
-function CategoryManager({ categories, onRefresh, onAdd, onUpdate, onDelete }: { categories: Category[], onRefresh: () => void, onAdd: (c: Category) => void, onUpdate: (c: Category) => void, onDelete: (id: string) => void }) {
+function CategoryManager({ initialSearch, categories, onRefresh, onAdd, onUpdate, onDelete }: { initialSearch?: string, categories: Category[], onRefresh: () => void, onAdd: (c: Category) => void, onUpdate: (c: Category) => void, onDelete: (id: string) => void }) {
   const { t } = useLanguage();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [formData, setFormData] = useState<Partial<Category>>({ name: '', description: '', parent_id: '', image: '' });
+  const [searchQuery, setSearchQuery] = useState(initialSearch || '');
+
+  useEffect(() => {
+    if (initialSearch) {
+      setSearchQuery(initialSearch);
+    }
+  }, [initialSearch]);
 
   const handleEdit = (category: Category) => {
     setEditingCategory(category);
@@ -626,7 +649,11 @@ function CategoryManager({ categories, onRefresh, onAdd, onUpdate, onDelete }: {
       .map(c => ({ ...c, children: buildTree(cats, c.id) }));
   };
 
-  const categoryTree = buildTree(categories);
+  const filteredCategories = categories.filter((category) =>
+    category.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (category.slug || '').toLowerCase().includes(searchQuery.toLowerCase())
+  );
+  const categoryTree = buildTree(filteredCategories);
 
   const renderCategoryRow = (category: Category, level: number = 0) => (
     <React.Fragment key={category.id}>
@@ -668,7 +695,17 @@ function CategoryManager({ categories, onRefresh, onAdd, onUpdate, onDelete }: {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex justify-between items-center">
+        <div className="relative w-64">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            placeholder={t('search')}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
         <button 
           onClick={() => { setEditingCategory(null); setFormData({ name: '', description: '', parent_id: '', image: '' }); setIsModalOpen(true); }}
           className="bg-indigo-600 text-white px-4 py-2 rounded text-sm font-medium hover:bg-indigo-700 flex items-center gap-2"

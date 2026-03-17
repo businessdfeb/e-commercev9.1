@@ -11,10 +11,12 @@ export function ChatSupport() {
   ]);
   const [isTyping, setIsTyping] = useState(false);
   const [kbContext, setKbContext] = useState('');
+  const [kbUnavailable, setKbUnavailable] = useState(false);
 
   useEffect(() => {
     const fetchKb = async () => {
       try {
+        setKbUnavailable(false);
         const token = localStorage.getItem('prostore_token');
         const res = await fetch('/api/knowledge-base', {
           headers: {
@@ -25,7 +27,7 @@ export function ChatSupport() {
           throw new Error('Failed to fetch knowledge base');
         }
         const data = await res.json();
-        const entries = Array.isArray(data) ? data : [];
+        const entries = Array.isArray(data) ? data : data?.results || [];
         const context = entries
           .map((entry: any) => {
             const question = entry.question || entry.title || 'General question';
@@ -36,8 +38,8 @@ export function ChatSupport() {
         setKbContext(context);
       } catch (error) {
         console.error('Error fetching KB for chat:', error);
-        // Mock fallback
-        setKbContext("Q: How to track my order?\nA: You can track your order in the My Orders section.\n\nQ: Return Policy\nA: We offer a 30-day return policy for all items.");
+        setKbContext('');
+        setKbUnavailable(true);
       }
     };
     fetchKb();
@@ -53,6 +55,10 @@ export function ChatSupport() {
     setIsTyping(true);
     
     try {
+      if (!process.env.GEMINI_API_KEY) {
+        throw new Error('AI support is unavailable.');
+      }
+
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
       
       const history = chat.map(m => ({
@@ -65,7 +71,7 @@ export function ChatSupport() {
       Use Thai, Lao, or English based on the user's language.
       
       Here is some information from our knowledge base to help you:
-      ${kbContext}
+      ${kbContext || 'Knowledge base content is currently unavailable.'}
       
       If you don't know the answer, ask the user to contact our support team at support@prostore.com.`;
 
@@ -112,6 +118,11 @@ export function ChatSupport() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {kbUnavailable && (
+              <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
+                Knowledge base is temporarily unavailable. Answers may be less accurate right now.
+              </div>
+            )}
             
             <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50">
               {chat.map((msg, i) => (

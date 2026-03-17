@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Product, Category, Batch, RawMaterial } from '../types';
 import { mockProducts } from '../mockData';
+import { canAccessAdminConsole, getStoredAuthUser } from '../utils/auth';
 
 export interface FlashSale {
   id: string;
@@ -48,6 +49,71 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [batches, setBatches] = useState<Batch[]>([]);
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
 
+  const normalizeListPayload = <T,>(payload: unknown): T[] => {
+    if (Array.isArray(payload)) {
+      return payload as T[];
+    }
+
+    if (
+      payload
+      && typeof payload === 'object'
+      && 'results' in payload
+      && Array.isArray((payload as { results?: unknown }).results)
+    ) {
+      return (payload as { results: T[] }).results;
+    }
+
+    return [];
+  };
+
+  const mapFlashSaleFromApi = (sale: any): FlashSale => ({
+    id: String(sale.id ?? ''),
+    product_id: sale.product_id ?? sale.product ?? '',
+    discount_price: Number(sale.discount_price ?? 0),
+    start_time: sale.start_time ?? '',
+    end_time: sale.end_time ?? '',
+    status: sale.status ?? (sale.is_active ? 'Active' : 'Ended'),
+  });
+
+  const mapFlashSaleToApi = (sale: Omit<FlashSale, 'id' | 'status'> | FlashSale) => ({
+    product: sale.product_id,
+    discount_price: sale.discount_price,
+    start_time: sale.start_time,
+    end_time: sale.end_time,
+    is_active: 'status' in sale ? sale.status === 'Active' : true,
+  });
+
+  const fetchProtectedList = async <T,>(
+    url: string,
+    onSuccess: (data: T[]) => void,
+  ) => {
+    const storedUser = getStoredAuthUser();
+    if (!canAccessAdminConsole(storedUser)) {
+      onSuccess([]);
+      return;
+    }
+
+    const token = localStorage.getItem('prostore_token');
+    const res = await fetch(url, {
+      headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) }
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      onSuccess([]);
+      return;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Failed to fetch ${url}`);
+    }
+
+    const data = await res.json();
+    const rows = normalizeListPayload<T>(data);
+    if (rows.length > 0 || Array.isArray(data) || (data && typeof data === 'object' && 'results' in data)) {
+      onSuccess(rows);
+    }
+  };
+
   const fetchData = async () => {
     try {
       const token = localStorage.getItem('prostore_token');
@@ -60,12 +126,13 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error('Failed to fetch products');
       }
       const data = await res.json();
-      if (Array.isArray(data)) {
-        setProducts(data);
+      const rows = normalizeListPayload<Product>(data);
+      if (rows.length > 0 || Array.isArray(data) || (data && typeof data === 'object' && 'results' in data)) {
+        setProducts(rows);
         // Save to offline storage
         try {
           const { offlineStore } = await import('../utils/offlineStore');
-          await offlineStore.saveProducts(data);
+          await offlineStore.saveProducts(rows);
         } catch (offlineErr) {
           console.error('Error saving products to offline storage:', offlineErr);
         }
@@ -98,46 +165,38 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) }
     })
       .then(res => res.ok ? res.json() : [])
-      .then(data => { if (Array.isArray(data)) setCategories(data); })
+      .then(data => { setCategories(normalizeListPayload<Category>(data)); })
       .catch(err => console.error('Error fetching categories:', err));
 
     // Fetch Flash Sales
     fetch('/api/flash-sales', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
       .then(res => res.ok ? res.json() : [])
-      .then(data => { if (Array.isArray(data)) setFlashSales(data); })
+      .then(data => { setFlashSales(normalizeListPayload<any>(data).map(mapFlashSaleFromApi)); })
       .catch(err => console.error('Error fetching flash sales:', err));
 
     // Fetch Batches
-    fetch('/api/inventory/batches', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
-      .then(res => res.ok ? res.json() : [])
-      .then(data => { 
-        if (Array.isArray(data)) {
-          setBatches(data.map((b: any) => ({
-            id: b.id,
-            productId: b.product_id || b.product,
-            batchNumber: b.batch_number,
-            expiryDate: b.expiry_date,
-            quantity: b.quantity,
-            status: b.status
-          })));
-        }
-      })
+    fetchProtectedList<any>('/api/inventory/batches', data => {
+      setBatches(data.map((b: any) => ({
+        id: b.id,
+        productId: b.product_id || b.product,
+        batchNumber: b.batch_number,
+        expiryDate: b.expiry_date,
+        quantity: b.quantity,
+        status: b.status
+      })));
+    })
       .catch(err => console.error('Error fetching batches:', err));
 
     // Fetch Raw Materials
-    fetch('/api/inventory/raw-materials', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
-      .then(res => res.ok ? res.json() : [])
-      .then(data => { 
-        if (Array.isArray(data)) {
-          setRawMaterials(data.map((r: any) => ({
-            id: r.id,
-            name: r.name,
-            stock: r.stock,
-            unit: r.unit,
-            minStock: r.min_stock
-          })));
-        }
-      })
+    fetchProtectedList<any>('/api/inventory/raw-materials', data => {
+      setRawMaterials(data.map((r: any) => ({
+        id: r.id,
+        name: r.name,
+        stock: r.stock,
+        unit: r.unit,
+        minStock: r.min_stock
+      })));
+    })
       .catch(err => console.error('Error fetching raw materials:', err));
   }, []);
 
@@ -278,11 +337,12 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(sale)
+        body: JSON.stringify(mapFlashSaleToApi(sale))
       });
       if (res.ok) {
         const data = await res.json();
-        setFlashSales(prev => [...prev, { ...sale, id: data.id, status: 'Active' }]);
+        const saved = mapFlashSaleFromApi({ ...sale, id: data.id, product: sale.product_id, is_active: true });
+        setFlashSales(prev => [...prev, saved]);
       } else {
         const errorText = await res.text();
         console.error('Failed to add flash sale:', errorText);
@@ -301,7 +361,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(updatedSale)
+        body: JSON.stringify(mapFlashSaleToApi(updatedSale))
       });
       if (res.ok) {
         setFlashSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));

@@ -7,10 +7,12 @@ import { mockCustomers } from '../../mockData';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge } from './AdminShared';
 import { useCustomers } from '../CustomerContext';
+import { isAdmin } from '../../utils/auth';
+import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
 
 export function CRMView() {
   const { t } = useLanguage();
-  const { customers, addCustomer, updateCustomer, deleteCustomer } = useCustomers();
+  const { customers, addCustomer, updateCustomer, deleteCustomer, customerAccessDenied, customerError } = useCustomers();
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -71,12 +73,18 @@ export function CRMView() {
         title={t('crm')} 
         description={t('crmDesc')}
         icon={Users}
-        actions={
+        actions={!customerAccessDenied ? (
           <button onClick={handleAddClick} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
             <Plus className="w-4 h-4" /> {t('addCustomer')}
           </button>
-        }
+        ) : undefined}
       />
+
+      {customerAccessDenied && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {customerError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <KpiCard title={t('totalCustomers')} value={customers.length.toString()} trend="+5%" isPositive={true} />
@@ -148,10 +156,10 @@ export function CRMView() {
                   </td>
                   <td className="px-6 py-4 text-center">
                     <div className="flex justify-center gap-2">
-                      <button onClick={(e) => handleEditClick(customer, e)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors">
+                      <button disabled={customerAccessDenied} onClick={(e) => handleEditClick(customer, e)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors disabled:opacity-40 disabled:pointer-events-none">
                         <Edit className="w-4 h-4" />
                       </button>
-                      <button onClick={(e) => handleDeleteClick(customer.id, e)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors">
+                      <button disabled={customerAccessDenied} onClick={(e) => handleDeleteClick(customer.id, e)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors disabled:opacity-40 disabled:pointer-events-none">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -366,10 +374,40 @@ import { useMarketing } from '../MarketingContext';
 
 export function KnowledgeBaseView() {
   const { t } = useLanguage();
-  const { knowledgeBase, addKnowledgeBaseEntry, updateKnowledgeBaseEntry, deleteKnowledgeBaseEntry } = useCustomers();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('knowledge-base'));
+  const { knowledgeBase, addKnowledgeBaseEntry, updateKnowledgeBaseEntry, deleteKnowledgeBaseEntry, knowledgeBaseError } = useCustomers();
+  const [currentUser, setCurrentUser] = useState<any>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<any | null>(null);
   const [newEntry, setNewEntry] = useState({ title: '', content: '', category: 'FAQ' });
+  const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
+  const adminUser = isAdmin(currentUser);
+  const filteredEntries = knowledgeBase.filter((entry) =>
+    entry.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    entry.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    entry.category.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  useEffect(() => {
+    const fetchCurrentUser = async () => {
+      try {
+        const token = localStorage.getItem('prostore_token');
+        if (!token) return;
+        const res = await fetch('/api/me', {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        setCurrentUser(data.user);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+
+    fetchCurrentUser();
+  }, []);
 
   const openEditModal = (entry: any) => {
     setEditingEntry(entry);
@@ -400,15 +438,34 @@ export function KnowledgeBaseView() {
         title={t('knowledgeBase')} 
         description={t('knowledgeBaseDesc')}
         icon={HelpCircle}
-        actions={
+        actions={adminUser ? (
           <button onClick={() => { setEditingEntry(null); setNewEntry({ title: '', content: '', category: 'FAQ' }); setIsAddModalOpen(true); }} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
             <Plus className="w-4 h-4" /> {t('addEntry')}
           </button>
-        }
+        ) : undefined}
       />
 
+      {knowledgeBaseError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {knowledgeBaseError}
+        </div>
+      )}
+
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative w-full md:w-80">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
+          />
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-4">
-        {knowledgeBase.map(entry => (
+        {filteredEntries.map(entry => (
           <div key={entry.id} className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-all group">
             <div className="flex justify-between items-start">
               <div>
@@ -419,10 +476,10 @@ export function KnowledgeBaseView() {
                 <p className="text-sm text-slate-500 mt-2">{entry.content}</p>
               </div>
               <div className="flex gap-2">
-                <button onClick={() => openEditModal(entry)} className="p-2 text-slate-300 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all">
+                <button disabled={!adminUser} onClick={() => openEditModal(entry)} className="p-2 text-slate-300 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all disabled:opacity-40 disabled:pointer-events-none">
                   <Edit className="w-5 h-5" />
                 </button>
-                <button onClick={() => deleteEntry(entry.id)} className="p-2 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all">
+                <button disabled={!adminUser} onClick={() => deleteEntry(entry.id)} className="p-2 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all disabled:opacity-40 disabled:pointer-events-none">
                   <Trash2 className="w-5 h-5" />
                 </button>
               </div>
@@ -431,7 +488,7 @@ export function KnowledgeBaseView() {
         ))}
       </div>
 
-      {isAddModalOpen && (
+      {adminUser && isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
           <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6">
             <h3 className="text-xl font-bold text-slate-900 mb-4">{editingEntry ? t('editEntry') : t('addEntry')}</h3>
@@ -479,9 +536,11 @@ export function KnowledgeBaseView() {
 
 export function CouponsView() {
   const { t } = useLanguage();
-  const { coupons, addCoupon, updateCoupon, deleteCoupon } = useMarketing();
+  const [navigationContext] = useState(() => consumeAdminNavigationContext('marketing'));
+  const { coupons, couponsError, addCoupon, updateCoupon, deleteCoupon } = useMarketing();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingCoupon, setEditingCoupon] = useState<Coupon | null>(null);
+  const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
   const [newCoupon, setNewCoupon] = useState<Partial<Coupon>>({
     code: '',
     discountType: 'percentage',
@@ -491,6 +550,10 @@ export function CouponsView() {
     usageLimit: 100,
     status: 'Active'
   });
+  const filteredCoupons = coupons.filter((coupon) =>
+    coupon.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    coupon.status.toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   const openEditModal = (coupon: Coupon) => {
     setEditingCoupon(coupon);
@@ -500,12 +563,12 @@ export function CouponsView() {
     setIsAddModalOpen(true);
   };
 
-  const handleAddCoupon = (e: React.FormEvent) => {
+  const handleAddCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editingCoupon) {
-      updateCoupon({ ...editingCoupon, ...newCoupon } as Coupon);
+      await updateCoupon({ ...editingCoupon, ...newCoupon } as Coupon);
     } else {
-      addCoupon({ ...newCoupon, id: Date.now().toString(), usedCount: 0 } as Coupon);
+      await addCoupon({ ...newCoupon, id: Date.now().toString(), usedCount: 0 } as Coupon);
     }
     setIsAddModalOpen(false);
     setEditingCoupon(null);
@@ -520,9 +583,9 @@ export function CouponsView() {
     });
   };
 
-  const deleteCouponHandler = (id: string) => {
+  const deleteCouponHandler = async (id: string) => {
     if (!confirm('Delete this coupon?')) return;
-    deleteCoupon(id);
+    await deleteCoupon(id);
   };
 
   return (
@@ -556,6 +619,25 @@ export function CouponsView() {
         <KpiCard title={t('totalDiscountGiven')} value="฿45,000" trend="+8%" isPositive={true} />
       </div>
 
+      {couponsError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {couponsError}
+        </div>
+      )}
+
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative w-full md:w-80">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
+          />
+        </div>
+      </div>
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
@@ -571,7 +653,7 @@ export function CouponsView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {coupons.map((coupon, index) => (
+              {filteredCoupons.map((coupon, index) => (
                 <tr key={coupon.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4 text-center text-slate-400 font-mono text-xs">{index + 1}</td>
                   <td className="px-6 py-4">

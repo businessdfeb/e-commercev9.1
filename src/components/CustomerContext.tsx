@@ -1,29 +1,50 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Customer, KnowledgeBaseEntry } from '../types';
 import { mockCustomers } from '../mockData';
+import { getStoredAuthUser, isAdmin } from '../utils/auth';
 
 interface CustomerContextType {
   customers: Customer[];
   knowledgeBase: KnowledgeBaseEntry[];
+  customerAccessDenied: boolean;
+  customerError: string;
+  knowledgeBaseError: string;
   addCustomer: (customer: Customer) => void;
   updateCustomer: (customer: Customer) => void;
   deleteCustomer: (id: string) => void;
-  addKnowledgeBaseEntry: (entry: KnowledgeBaseEntry) => void;
-  updateKnowledgeBaseEntry: (entry: KnowledgeBaseEntry) => void;
-  deleteKnowledgeBaseEntry: (id: string) => void;
+  addKnowledgeBaseEntry: (entry: KnowledgeBaseEntry) => Promise<void>;
+  updateKnowledgeBaseEntry: (entry: KnowledgeBaseEntry) => Promise<void>;
+  deleteKnowledgeBaseEntry: (id: string) => Promise<void>;
 }
 
 const CustomerContext = createContext<CustomerContextType | undefined>(undefined);
 
 export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseEntry[]>([
-    { id: '1', title: 'How to track my order?', content: 'You can track your order in the My Orders section.', category: 'Shipping' },
-    { id: '2', title: 'Return Policy', content: 'We offer a 30-day return policy for all items.', category: 'Returns' }
-  ]);
+  const [customerAccessDenied, setCustomerAccessDenied] = useState(false);
+  const [customerError, setCustomerError] = useState('');
+  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseEntry[]>([]);
+  const [knowledgeBaseError, setKnowledgeBaseError] = useState('');
+
+  const mapKnowledgeBaseEntry = (entry: any): KnowledgeBaseEntry => ({
+    id: entry.id,
+    title: entry.question || '',
+    content: entry.answer || '',
+    category: entry.keywords || 'FAQ',
+  });
 
   const fetchCustomers = async () => {
+    const storedUser = getStoredAuthUser();
+    if (!isAdmin(storedUser)) {
+      setCustomers([]);
+      setCustomerAccessDenied(Boolean(storedUser));
+      setCustomerError(storedUser ? 'Customer data is only available to admin accounts.' : '');
+      return;
+    }
+
     try {
+      setCustomerError('');
+      setCustomerAccessDenied(false);
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/customers', {
         headers: {
@@ -42,6 +63,10 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             console.error('Error saving customers to offline storage:', offlineErr);
           }
         }
+      } else if (res.status === 401 || res.status === 403) {
+        setCustomers([]);
+        setCustomerAccessDenied(true);
+        setCustomerError('Customer data is only available to admin accounts.');
       } else {
         throw new Error('Failed to fetch customers');
       }
@@ -65,6 +90,7 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     fetchCustomers();
+    fetchKnowledgeBase();
   }, []);
 
   const addCustomer = (customer: Customer) => {
@@ -79,22 +105,128 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setCustomers(prev => prev.filter(c => c.id !== id));
   };
 
-  const addKnowledgeBaseEntry = (entry: KnowledgeBaseEntry) => {
-    setKnowledgeBase(prev => [...prev, entry]);
+  const fetchKnowledgeBase = async () => {
+    try {
+      setKnowledgeBaseError('');
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/knowledge-base', {
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (!res.ok) {
+        throw new Error('Failed to fetch knowledge base');
+      }
+      const data = await res.json();
+      const rows = Array.isArray(data) ? data : data?.results;
+      if (Array.isArray(rows)) {
+        setKnowledgeBase(rows.map(mapKnowledgeBaseEntry));
+      }
+    } catch (err) {
+      console.error('Error fetching knowledge base:', err);
+      setKnowledgeBaseError('Unable to load knowledge base right now.');
+    }
   };
 
-  const updateKnowledgeBaseEntry = (updatedEntry: KnowledgeBaseEntry) => {
+  const addKnowledgeBaseEntry = async (entry: KnowledgeBaseEntry) => {
+    try {
+      setKnowledgeBaseError('');
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/knowledge-base', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          id: entry.id,
+          question: entry.title,
+          answer: entry.content,
+          keywords: entry.category,
+        })
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setKnowledgeBaseError('Knowledge base entries can only be changed by admin accounts.');
+          return;
+        }
+        throw new Error('Failed to add knowledge base entry');
+      }
+      const data = await res.json();
+      setKnowledgeBase(prev => [...prev, mapKnowledgeBaseEntry(data)]);
+    } catch (err) {
+      console.error('Error adding knowledge base entry:', err);
+      setKnowledgeBaseError('Unable to save knowledge base entry right now.');
+    }
+  };
+
+  const updateKnowledgeBaseEntry = async (updatedEntry: KnowledgeBaseEntry) => {
+    const previous = knowledgeBase;
     setKnowledgeBase(prev => prev.map(e => e.id === updatedEntry.id ? updatedEntry : e));
+    try {
+      setKnowledgeBaseError('');
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/knowledge-base/${updatedEntry.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          question: updatedEntry.title,
+          answer: updatedEntry.content,
+          keywords: updatedEntry.category,
+        })
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setKnowledgeBase(previous);
+          setKnowledgeBaseError('Knowledge base entries can only be changed by admin accounts.');
+          return;
+        }
+        throw new Error('Failed to update knowledge base entry');
+      }
+    } catch (err) {
+      console.error('Error updating knowledge base entry:', err);
+      setKnowledgeBase(previous);
+      setKnowledgeBaseError('Unable to save knowledge base entry right now.');
+    }
   };
 
-  const deleteKnowledgeBaseEntry = (id: string) => {
+  const deleteKnowledgeBaseEntry = async (id: string) => {
+    const previous = knowledgeBase;
     setKnowledgeBase(prev => prev.filter(e => e.id !== id));
+    try {
+      setKnowledgeBaseError('');
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/knowledge-base/${id}`, {
+        method: 'DELETE',
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setKnowledgeBase(previous);
+          setKnowledgeBaseError('Knowledge base entries can only be changed by admin accounts.');
+          return;
+        }
+        throw new Error('Failed to delete knowledge base entry');
+      }
+    } catch (err) {
+      console.error('Error deleting knowledge base entry:', err);
+      setKnowledgeBase(previous);
+      setKnowledgeBaseError('Unable to delete knowledge base entry right now.');
+    }
   };
 
   return (
     <CustomerContext.Provider value={{
       customers,
       knowledgeBase,
+      customerAccessDenied,
+      customerError,
+      knowledgeBaseError,
       addCustomer,
       updateCustomer,
       deleteCustomer,
