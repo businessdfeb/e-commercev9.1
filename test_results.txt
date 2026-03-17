@@ -1,0 +1,17 @@
+Verification Summary
+Date: 2026-03-18
+
+Commands run
+- .\.venv\Scripts\python.exe manage.py test
+- cmd /c npm run lint
+- cmd /c npm run test:e2e
+
+Results
+- Django test suite: 54/54 passed
+- TypeScript lint: passed
+- Playwright e2e: 11/11 passed
+
+Notes
+- Added order tracking access token flow for public guest tracking.
+- Playwright backend startup now runs migrations before seeding smoke data.
+- db.sqlite3 includes the new schema for order tracking access tokens.

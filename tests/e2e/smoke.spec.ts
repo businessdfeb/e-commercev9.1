@@ -340,7 +340,8 @@ test('admin can manage products and flash sales with audit trail', async ({ page
   const flashModal = page.locator('form').last();
   const productSelect = flashModal.locator('select').first();
   const selectedProduct = await productSelect.evaluate((select) => {
-    const option = Array.from(select.options).find((item) => item.value);
+    const htmlSelect = select as HTMLSelectElement;
+    const option = Array.from(htmlSelect.options).find((item) => item.value);
     if (!option) return null;
     return {
       value: option.value,
@@ -468,18 +469,4 @@ test('staff can access console but cannot read admin-only activity logs', async 
   await expect(page.getByText('Activity logs are only available to admin accounts.')).toBeVisible();
   expect(forbiddenAuditResponses).toHaveLength(0);
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 

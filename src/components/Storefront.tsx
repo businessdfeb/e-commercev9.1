@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  ShoppingCart, Search, User, Plus, Minus, X, 
+import {
+  ShoppingCart, Search, User, Plus, Minus, X,
   ChevronRight, Package, ShoppingBag
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -23,16 +23,16 @@ import { getCheckoutCtaLabel, isGuestCheckoutBlocked } from '../utils/checkoutSe
 
 type ViewState = 'home' | 'pdp' | 'checkout' | 'account' | 'order-success' | 'track-order';
 
-export default function Storefront({ 
-  user, 
-  onLogin, 
-  cart, 
-  addToCart, 
-  updateQuantity, 
+export default function Storefront({
+  user,
+  onLogin,
+  cart,
+  addToCart,
+  updateQuantity,
   clearCart,
   onOrderComplete
-}: { 
-  user?: any, 
+}: {
+  user?: any,
   onLogin?: (user: any) => void,
   cart: CartItem[],
   addToCart: (product: Product, quantity?: number, color?: string, size?: string, variantId?: string) => void,
@@ -43,12 +43,13 @@ export default function Storefront({
   const { t } = useLanguage();
   const [view, setView] = useState<ViewState>('home');
   const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+  const [lastOrderAccessToken, setLastOrderAccessToken] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [recentlyViewed, setRecentlyViewed] = useState<Product[]>([]);
   const { settings } = useSettings();
-  
+
   // Load recently viewed from localStorage on mount
   useEffect(() => {
     const saved = localStorage.getItem('prostore_recently_viewed');
@@ -79,29 +80,29 @@ export default function Storefront({
       return;
     }
     setWishlist(prev => {
-      const newWishlist = prev.includes(productId) 
+      const newWishlist = prev.includes(productId)
         ? prev.filter(id => id !== productId)
         : [...prev, productId];
-      
+
       // In a real app, we would make an API call here to update the user's profile
       if (user) {
-        user.wishlist = newWishlist; 
+        user.wishlist = newWishlist;
       }
       return newWishlist;
     });
   };
-  
+
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ทั้งหมด');
 
   // Navigation Helpers
   const goToHome = () => { setView('home'); setSelectedProduct(null); window.scrollTo(0,0); };
-  const goToPDP = (product: Product) => { 
-    setSelectedProduct(product); 
-    setView('pdp'); 
-    window.scrollTo(0,0); 
-    
+  const goToPDP = (product: Product) => {
+    setSelectedProduct(product);
+    setView('pdp');
+    window.scrollTo(0,0);
+
     // Update recently viewed
     setRecentlyViewed(prev => {
       const filtered = prev.filter(p => p.id !== product.id);
@@ -110,25 +111,25 @@ export default function Storefront({
       return updated;
     });
   };
-  
-  const goToCheckout = () => { 
+
+  const goToCheckout = () => {
     if (isGuestCheckoutBlocked(user, settings)) {
       setIsAuthOpen(true);
       setIsCartOpen(false);
       return;
     }
 
-    setView('checkout'); 
-    setIsCartOpen(false); 
-    window.scrollTo(0,0); 
+    setView('checkout');
+    setIsCartOpen(false);
+    window.scrollTo(0,0);
   };
-  
-  const goToAccount = () => { 
+
+  const goToAccount = () => {
     if (!user) {
       setIsAuthOpen(true);
     } else {
-      setView('account'); 
-      window.scrollTo(0,0); 
+      setView('account');
+      window.scrollTo(0,0);
     }
   };
 
@@ -162,7 +163,7 @@ export default function Storefront({
                 <span className="text-[10px] font-medium text-slate-500 tracking-widest uppercase">Premium Shop</span>
               </div>
             </div>
-            
+
             {/* Smart Search Bar */}
             <div className="flex-1 max-w-xl mx-4 sm:mx-8 relative group">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -178,8 +179,8 @@ export default function Storefront({
             </div>
 
             <div className="flex items-center gap-4 sm:gap-6">
-              <button 
-                onClick={() => setView('track-order')} 
+              <button
+                onClick={() => setView('track-order')}
                 className="text-slate-500 hover:text-indigo-600 transition-colors flex flex-col items-center gap-0.5 group"
               >
                 <Package className="h-5 w-5 group-hover:scale-110 transition-transform" />
@@ -189,7 +190,7 @@ export default function Storefront({
                 <User className="h-5 w-5 group-hover:scale-110 transition-transform" />
                 <span className="text-[10px] font-medium hidden sm:block uppercase tracking-wide">{t('account')}</span>
               </button>
-              <button 
+              <button
                 className="text-slate-500 hover:text-indigo-600 relative transition-colors flex flex-col items-center gap-0.5 group"
                 onClick={() => setIsCartOpen(true)}
               >
@@ -211,9 +212,9 @@ export default function Storefront({
       {/* Main Content Area */}
       <main className="pb-12">
         {view === 'home' && (
-          <HomeView 
-            searchQuery={searchQuery} 
-            selectedCategory={selectedCategory} 
+          <HomeView
+            searchQuery={searchQuery}
+            selectedCategory={selectedCategory}
             setSelectedCategory={setSelectedCategory}
             onProductClick={goToPDP}
             onAddToCart={(p: Product) => handleAddToCart(p, 1, p.colors?.[0], p.sizes?.[0])}
@@ -223,8 +224,8 @@ export default function Storefront({
           />
         )}
         {view === 'pdp' && selectedProduct && (
-          <ProductDetailView 
-            product={selectedProduct} 
+          <ProductDetailView
+            product={selectedProduct}
             onBack={goToHome}
             onAddToCart={handleAddToCart}
             wishlist={wishlist}
@@ -232,24 +233,26 @@ export default function Storefront({
           />
         )}
         {view === 'checkout' && (
-          <CheckoutView 
+          <CheckoutView
             cart={cart}
             subtotal={cartSubtotal}
             user={user}
             settings={settings}
             onBack={() => setIsCartOpen(true)}
-            onSuccess={(orderId: string) => { 
+            onSuccess={({ orderId, trackingAccessToken }) => {
               if (onOrderComplete) onOrderComplete(cart);
-              clearCart(); 
+              clearCart();
               setLastOrderId(orderId);
+              setLastOrderAccessToken(trackingAccessToken || null);
               setView('order-success');
             }}
           />
         )}
         {view === 'order-success' && (
-          <OrderSuccessView 
-            orderId={lastOrderId || ''} 
-            onGoHome={goToHome} 
+          <OrderSuccessView
+            orderId={lastOrderId || ''}
+            trackingAccessToken={lastOrderAccessToken}
+            onGoHome={goToHome}
             onGoAccount={goToAccount}
             onTrackOrder={() => setView('track-order')}
             isLoggedIn={!!user}
@@ -259,28 +262,28 @@ export default function Storefront({
           <AccountView user={user} />
         )}
         {view === 'track-order' && (
-          <TrackOrderView onBack={goToHome} />
+          <TrackOrderView onBack={goToHome} initialOrderId={lastOrderId || undefined} />
         )}
       </main>
-      
+
       <Footer />
 
       {/* Auth Modal */}
       <AnimatePresence>
         {isAuthOpen && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
           >
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
               className="relative w-full max-w-md"
             >
-              <button 
+              <button
                 onClick={() => setIsAuthOpen(false)}
                 className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 z-10"
               >
@@ -368,7 +371,7 @@ export default function Storefront({
                     <span>{t('netTotal')}</span>
                     <span>฿{cartSubtotal.toLocaleString()}</span>
                   </div>
-                  <button 
+                  <button
                     onClick={goToCheckout}
                     className="w-full bg-indigo-600 text-white py-3.5 px-4 rounded-xl font-medium hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2 shadow-md shadow-indigo-200"
                   >

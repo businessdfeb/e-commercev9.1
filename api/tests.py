@@ -62,6 +62,7 @@ class OrderCreationTests(TestCase):
 
     def test_create_order_basic(self):
         """Test basic order creation."""
+        self.client.force_authenticate(user=self.user)
         data = {
             'customer_id': 'user-001',
             'customer_name': 'Test User',
@@ -85,6 +86,7 @@ class OrderCreationTests(TestCase):
 
     def test_create_order_with_variant(self):
         """Test order creation with variant stock deduction."""
+        self.client.force_authenticate(user=self.user)
         data = {
             'customer_id': 'user-001',
             'total': 1100,
@@ -128,7 +130,7 @@ class OrderCreationTests(TestCase):
         self.assertIsNone(order.customer)  # Guest = no customer FK
 
     def test_stock_cannot_go_below_zero(self):
-        """Test that stock is clamped to 0, not negative."""
+        """Test that orders exceeding stock are rejected."""
         data = {
             'total': 15000,
             'items': [{
@@ -140,10 +142,68 @@ class OrderCreationTests(TestCase):
         }
         url = '/api/orders'
         response = self.client.post(url, data, format='json')
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 400)
 
         self.product.refresh_from_db()
-        self.assertEqual(self.product.stock, 0)  # Clamped at 0
+        self.assertEqual(self.product.stock, 10)
+
+    def test_order_total_is_recomputed_server_side(self):
+        """Test that the server ignores client-supplied totals and item prices."""
+        self.client.force_authenticate(user=self.user)
+        data = {
+            'customer_id': 'user-001',
+            'deliveryMethod': 'pickup',
+            'total': 1,
+            'items': [{
+                'id': 'prod-001',
+                'name': 'Test Product',
+                'price': 1,
+                'quantity': 2
+            }]
+        }
+        response = self.client.post('/api/orders', data, format='json')
+        self.assertEqual(response.status_code, 201)
+        order = Order.objects.get(id=response.json()['id'])
+        self.assertEqual(order.total, 2140.0)
+
+    def test_points_redemption_requires_customer_balance(self):
+        """Test that redeemed points are validated and deducted on the server."""
+        self.user.points = 300
+        self.user.save(update_fields=['points'])
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+                'pointsToRedeem': 150,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.points, 150)
+
+    def test_invalid_coupon_is_rejected_during_order_creation(self):
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'guest',
+                'deliveryMethod': 'pickup',
+                'couponCode': 'NOPE',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
 
 
 class CouponValidationTests(TestCase):
@@ -491,6 +551,24 @@ class PermissionHardeningTests(TestCase):
             name='Perm Staff',
             role=User.ROLE_STAFF,
         )
+        self.customer_user = User.objects.create_user(
+            id='perm-customer-001',
+            username='perm-customer@test.com',
+            email='perm-customer@test.com',
+            password='pass1234',
+            name='Perm Customer',
+            role=User.ROLE_CUSTOMER,
+        )
+        self.order = Order.objects.create(
+            id='perm-order-001',
+            customer=self.customer_user,
+            customer_name='Perm Customer',
+            total=1234,
+            status='Pending',
+            email='private@test.com',
+            phone='02055550000',
+            shippingAddress='Secret Address',
+        )
 
     def test_customers_requires_admin(self):
         response = self.client.get(reverse('customers'))
@@ -540,6 +618,68 @@ class PermissionHardeningTests(TestCase):
         self.client.force_authenticate(user=self.staff_user)
         response = self.client.get('/api/inventory/batches')
         self.assertEqual(response.status_code, 200)
+
+    def test_order_list_requires_authentication(self):
+        response = self.client.get('/api/orders')
+        self.assertEqual(response.status_code, 401)
+
+    def test_customer_only_sees_their_own_orders(self):
+        other_customer = User.objects.create_user(
+            id='perm-customer-002',
+            username='perm-customer-2@test.com',
+            email='perm-customer-2@test.com',
+            password='pass1234',
+            name='Other Customer',
+            role=User.ROLE_CUSTOMER,
+        )
+        Order.objects.create(
+            id='perm-order-002',
+            customer=other_customer,
+            customer_name='Other Customer',
+            total=999,
+            status='Pending',
+        )
+
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.get('/api/orders')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.order.id)
+
+    def test_public_order_retrieve_requires_tracking_token(self):
+        OrderItem.objects.create(
+            order=self.order,
+            product=None,
+            name='Visible Item',
+            price=500,
+            quantity=1,
+        )
+
+        response = self.client.get(f'/api/orders/{self.order.id}')
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('tracking access token', response.json()['detail'].lower())
+
+    def test_public_order_retrieve_with_valid_tracking_token_returns_limited_payload(self):
+        OrderItem.objects.create(
+            order=self.order,
+            product=None,
+            name='Visible Item',
+            price=500,
+            quantity=1,
+        )
+
+        response = self.client.get(
+            f'/api/orders/{self.order.id}?access_token={self.order.tracking_access_token}'
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['id'], self.order.id)
+        self.assertNotIn('email', payload)
+        self.assertNotIn('phone', payload)
+        self.assertNotIn('shippingAddress', payload)
+        self.assertEqual(payload['items'][0]['name'], 'Visible Item')
 
     def test_coupon_crud_is_admin_write_public_read(self):
         coupon = Coupon.objects.create(

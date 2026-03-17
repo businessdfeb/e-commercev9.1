@@ -3,8 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { CheckCircle2, Package, ArrowRight, Printer, Download, ShieldCheck, Truck, QrCode, X } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
+import { getOrderAccessToken } from '../../utils/orderAccess';
 
-export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder, isLoggedIn }: { orderId: string, onGoHome: () => void, onGoAccount: () => void, onTrackOrder: () => void, isLoggedIn: boolean }) {
+export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoAccount, onTrackOrder, isLoggedIn }: { orderId: string, trackingAccessToken?: string | null, onGoHome: () => void, onGoAccount: () => void, onTrackOrder: () => void, isLoggedIn: boolean }) {
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -20,7 +21,11 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
 
       try {
         const token = localStorage.getItem('prostore_token');
-        const res = await fetch(`/api/orders/${orderId}`, {
+        const publicAccessToken = trackingAccessToken || getOrderAccessToken(orderId);
+        const query = !token && publicAccessToken
+          ? `?access_token=${encodeURIComponent(publicAccessToken)}`
+          : '';
+        const res = await fetch(`/api/orders/${orderId}${query}`, {
           headers: {
             ...(token ? { 'Authorization': `Bearer ${token}` } : {})
           }
@@ -42,7 +47,7 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
       }
     };
     fetchOrder();
-  }, [orderId]);
+  }, [orderId, trackingAccessToken]);
 
   const handlePrint = () => {
     window.print();
@@ -91,6 +96,15 @@ export function OrderSuccessView({ orderId, onGoHome, onGoAccount, onTrackOrder,
           {!loading && error && (
             <div className="mb-8 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
               {error}
+            </div>
+          )}
+
+          {!isLoggedIn && trackingAccessToken && (
+            <div className="mb-8 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+              Tracking access code: <span className="font-mono font-bold">{trackingAccessToken}</span>
+              <div className="mt-2 text-xs text-amber-800">
+                กรุณาเก็บรหัสนี้ไว้ หากต้องการติดตามคำสั่งซื้อจากอุปกรณ์หรือ browser อื่น
+              </div>
             </div>
           )}
 

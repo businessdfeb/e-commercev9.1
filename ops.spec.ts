@@ -46,7 +46,8 @@ test('admin can manage inventory batches from the UI', async ({ page }) => {
   const batchForm = page.locator('form').last();
   const productSelect = batchForm.locator('select').first();
   const selectedProduct = await productSelect.evaluate((select) => {
-    const option = Array.from(select.options).find((item) => item.value);
+    const htmlSelect = select as HTMLSelectElement;
+    const option = Array.from(htmlSelect.options).find((item) => item.value);
     if (!option) return null;
     return option.value;
   });
@@ -117,6 +118,9 @@ test('admin can update order status in OMS', async ({ page }) => {
   const product = productList[0];
 
   await page.request.post('/api/orders', {
+    headers: {
+      Authorization: `Bearer ${loginPayload.token}`,
+    },
     data: {
       id: orderId,
       customer_id: adminUserId,

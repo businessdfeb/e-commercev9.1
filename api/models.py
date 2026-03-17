@@ -152,10 +152,13 @@ class Order(models.Model):
     couponCode = models.CharField(max_length=100, null=True, blank=True)
     points_redeemed = models.IntegerField(default=0)
     shift = models.ForeignKey('Shift', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
+    tracking_access_token = models.CharField(max_length=64, unique=True, db_index=True, null=True, blank=True)
 
     def save(self, *args, **kwargs):
         if not self.id:
             self.id = generate_prefixed_id('ORD-')
+        if not self.tracking_access_token:
+            self.tracking_access_token = uuid.uuid4().hex
         super().save(*args, **kwargs)
 
     class Meta:

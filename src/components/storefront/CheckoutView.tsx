@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeft, User, Truck, MapPin, Plus, CheckCircle, CreditCard, QrCode, Building2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements } from '@stripe/react-stripe-js';
 import { StripePaymentForm } from './StripePaymentForm';
-import { CartItem, UserProfile } from '../../types';
+import { CartItem, CheckoutSuccessPayload, UserProfile } from '../../types';
+import { storeOrderAccessToken } from '../../utils/orderAccess';
 import {
   getCheckoutSettingsState,
   getDefaultCheckoutPaymentMethod,
@@ -15,10 +16,11 @@ import {
 const STRIPE_KEY = import.meta.env.VITE_STRIPE_PUBLIC_KEY;
 const stripePromise = STRIPE_KEY ? loadStripe(STRIPE_KEY) : null;
 
-export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings }: { cart: CartItem[], subtotal: number, onBack: () => void, onSuccess: (orderId: string) => void, user?: UserProfile, settings?: any }) {
+export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings }: { cart: CartItem[], subtotal: number, onBack: () => void, onSuccess: (result: CheckoutSuccessPayload) => void, user?: UserProfile, settings?: any }) {
   const checkoutSettings = getCheckoutSettingsState(settings, Boolean(stripePromise));
   const { shippingEnabled, stripeEnabled, codEnabled, freeShippingThreshold, taxRate } = checkoutSettings;
   const defaultPaymentMethod = getDefaultCheckoutPaymentMethod(checkoutSettings);
+  const checkoutFormRef = useRef<HTMLFormElement | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'shipping' | 'pickup'>(
@@ -136,20 +138,17 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
     setCouponError('');
   };
 
-  const handlePay = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
+  const submitOrder = async (form: HTMLFormElement, paymentMethodOverride?: string, paymentReference?: string) => {
     setIsProcessing(true);
     setCheckoutError('');
-    
+
     try {
-      const form = e.target as HTMLFormElement;
       const formData = new FormData(form);
-      
+
       const fullName = formData.get('fullName') as string;
       const email = formData.get('email') as string;
       const phone = formData.get('phone') as string;
-      
+
       let finalAddress = 'รับสินค้าที่ร้าน (Store Pickup)';
       let finalBillingAddress = 'รับสินค้าที่ร้าน (Store Pickup)';
       if (deliveryMethod === 'shipping') {
@@ -193,14 +192,15 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
       }
 
       const note = formData.get('note') as string;
-      
-      const paymentMethod = selectedPayment;
+      const paymentMethod = paymentMethodOverride || selectedPayment;
+      const finalNote = paymentReference
+        ? `${note ? `${note}\n` : ''}Payment reference: ${paymentReference}`
+        : note;
 
       const token = localStorage.getItem('prostore_token');
       const orderData = {
         customer_id: user?.id || 'guest',
         customer_name: fullName || 'Guest',
-        total: total,
         items: cart,
         status: 'Pending',
         paymentMethod: paymentMethod,
@@ -209,8 +209,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         deliveryMethod: deliveryMethod,
         email: email,
         phone: phone,
-        note: note,
-        discount: discount,
+        note: finalNote,
         couponCode: appliedCoupon ? appliedCoupon.code : null,
         pointsToRedeem: pointsToRedeem
       };
@@ -230,16 +229,25 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
       }
 
       const data = await res.json();
-      
+      storeOrderAccessToken(data.id, data.tracking_access_token);
+
       setTimeout(() => {
         setIsProcessing(false);
-        onSuccess(data.id);
+        onSuccess({
+          orderId: data.id,
+          trackingAccessToken: data.tracking_access_token || null,
+        });
       }, 1500);
     } catch (error: any) {
       console.error(error);
       setCheckoutError(error?.message || 'Unable to place your order right now. Please try again.');
       setIsProcessing(false);
     }
+  };
+
+  const handlePay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitOrder(e.target as HTMLFormElement);
   };
 
   return (
@@ -315,7 +323,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
               </div>
             )}
 
-            <form id="checkout-form" onSubmit={handlePay} className="space-y-5">
+            <form id="checkout-form" ref={checkoutFormRef} onSubmit={handlePay} className="space-y-5">
               
               {/* Delivery Method Selection */}
               {shippingEnabled ? (
@@ -641,7 +649,11 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
                         <div className="mt-4 p-4 border border-indigo-100 rounded-xl bg-white shadow-sm" onClick={(e) => e.stopPropagation()}>
                           <Elements stripe={stripePromise} options={{ clientSecret }}>
                             <StripePaymentForm amount={total} onSuccess={(paymentIntent) => {
-                               onSuccess(`STRIPE-${paymentIntent.id}`);
+                              if (!checkoutFormRef.current) {
+                                setCheckoutError('Checkout form is unavailable. Please refresh and try again.');
+                                return;
+                              }
+                              void submitOrder(checkoutFormRef.current, 'Card', paymentIntent.id);
                             }} />
                           </Elements>
                         </div>

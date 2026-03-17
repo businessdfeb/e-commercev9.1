@@ -45,3 +45,8 @@ Optional environment variables are documented in [.env.example](.env.example):
 - `PLAYWRIGHT_STAFF_PASSWORD`
 - `PLAYWRIGHT_COUPON_CODE`
 - `PLAYWRIGHT_PRODUCT_NAME`
+
+## Guest Order Tracking
+
+Guest checkouts now return a tracking access code alongside the order id.
+The browser stores that code automatically for follow-up tracking on the same device, and users can also paste it into the tracking form from another device to view the public tracking status safely.

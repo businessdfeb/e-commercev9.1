@@ -166,6 +166,8 @@ export interface Order {
   total: number;
   status: 'Pending' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
   trackingNumber?: string;
+  tracking_access_token?: string;
+  trackingAccessRequired?: boolean;
   items?: CartItem[];
   paymentMethod?: string;
   shippingAddress?: string;
@@ -174,6 +176,11 @@ export interface Order {
   phone?: string;
   email?: string;
   note?: string;
+}
+
+export interface CheckoutSuccessPayload {
+  orderId: string;
+  trackingAccessToken?: string | null;
 }
 
 export interface Integration {

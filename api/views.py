@@ -4,13 +4,14 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.permissions import BasePermission, SAFE_METHODS
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import authenticate
 from django.db.models import Sum, Count, Max, Q
 from .models import (
     Product, Order, User, Category, FlashSale, Setting, KnowledgeBase, Coupon,
-    Batch, RawMaterial, Shift, StaffDetail, SerialNumber, DeliveryZone, AuditLog
+    Batch, RawMaterial, Shift, StaffDetail, SerialNumber, DeliveryZone, AuditLog,
+    ProductVariant, OrderItem,
 )
 from .serializers import (
     ProductSerializer, OrderSerializer, UserSerializer,
@@ -182,6 +183,94 @@ def is_staff_or_admin_user(user):
             or user.role in PRIVILEGED_ROLES
         )
     )
+
+
+def get_setting_value(key, default=None):
+    row = Setting.objects.filter(key=key).values_list('value', flat=True).first()
+    if row is None:
+        return default
+
+    try:
+        return json.loads(row)
+    except (TypeError, json.JSONDecodeError):
+        return row
+
+
+def get_checkout_settings():
+    return {
+        'tax_rate': float(get_setting_value('taxRate', 7) or 0),
+        'flat_rate_shipping': float(get_setting_value('flatRateShipping', 15000) or 0),
+        'free_shipping_threshold': float(get_setting_value('freeShippingThreshold', 500000) or 0),
+    }
+
+
+def get_active_flash_sale_price(product):
+    flash_sale = (
+        FlashSale.objects
+        .filter(
+            product=product,
+            is_active=True,
+        )
+        .filter(
+            Q(start_time__isnull=True) | Q(start_time__lte=timezone.now()),
+            Q(end_time__isnull=True) | Q(end_time__gte=timezone.now()),
+        )
+        .order_by('-start_time', 'id')
+        .first()
+    )
+    if flash_sale and flash_sale.discount_price is not None:
+        return float(flash_sale.discount_price)
+    return float(product.price or 0)
+
+
+def calculate_coupon_discount_or_raise(code, subtotal):
+    normalized_code = (code or '').strip()
+    if not normalized_code:
+        return None, 0.0
+
+    coupon = Coupon.objects.filter(code=normalized_code, is_active=True).first()
+    if not coupon:
+        raise ValidationError({'couponCode': 'Invalid or expired coupon.'})
+
+    if coupon.expiry_date and coupon.expiry_date < timezone.now():
+        raise ValidationError({'couponCode': 'This coupon has expired.'})
+
+    if coupon.min_spend and subtotal < float(coupon.min_spend or 0):
+        raise ValidationError({
+            'couponCode': f'Minimum spend of ฿{float(coupon.min_spend or 0):,.0f} required.'
+        })
+
+    if coupon.type == 'percentage':
+        discount = subtotal * (float(coupon.value or 0) / 100)
+    else:
+        discount = float(coupon.value or 0)
+
+    return coupon, round(max(0.0, discount), 2)
+
+
+def build_public_order_payload(order):
+    return {
+        'id': order.id,
+        'date': order.date.isoformat() if order.date else None,
+        'total': float(order.total or 0),
+        'status': order.status,
+        'trackingNumber': order.trackingNumber,
+        'deliveryMethod': order.deliveryMethod,
+        'paymentMethod': order.paymentMethod,
+        'trackingAccessRequired': True,
+        'items': [
+            {
+                'id': item.product_id,
+                'name': item.name,
+                'price': float(item.price or 0),
+                'quantity': item.quantity,
+                'selectedColor': item.selectedColor,
+                'selectedSize': item.selectedSize,
+                'variantId': item.variant_id,
+            }
+            for item in order.items.all()
+        ],
+    }
 
 
 class IsAdminRole(BasePermission):
@@ -970,103 +1059,236 @@ class OrderViewSet(viewsets.ModelViewSet):
     permission_classes = [AllowAny]
     lookup_field = 'id'
 
-    def create(self, request, *args, **kwargs):
-        from .models import OrderItem, Product, ProductVariant, Shift, User
-        import uuid
-        from django.utils import timezone
-        from django.db import transaction
-        
-        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
-        
-        # Ensure correct key names
-        customer_id = data.get('customer_id') or data.get('customerId')
-        customer = None
-        if customer_id and customer_id != 'guest':
-            customer = User.objects.filter(id=customer_id).first()
+    def get_queryset(self):
+        queryset = (
+            Order.objects
+            .select_related('customer', 'shift')
+            .prefetch_related('items', 'items__product', 'items__variant')
+            .all()
+        )
 
+        if self.action == 'list':
+            if is_staff_or_admin_user(self.request.user):
+                return queryset
+            if getattr(self.request.user, 'is_authenticated', False):
+                return queryset.filter(customer=self.request.user)
+            return queryset.none()
+
+        return queryset
+
+    def list(self, request, *args, **kwargs):
+        if not getattr(request.user, 'is_authenticated', False):
+            return Response({'detail': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        order = self.get_object()
+        if is_staff_or_admin_user(request.user):
+            return Response(self.get_serializer(order).data)
+
+        if getattr(request.user, 'is_authenticated', False) and order.customer_id == request.user.id:
+            return Response(self.get_serializer(order).data)
+
+        access_token = (request.query_params.get('access_token') or '').strip()
+        if access_token and access_token == order.tracking_access_token:
+            return Response(build_public_order_payload(order))
+
+        return Response(
+            {'detail': 'A valid tracking access token is required for public order tracking.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    def update(self, request, *args, **kwargs):
+        if not is_staff_or_admin_user(request.user):
+            return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not is_staff_or_admin_user(request.user):
+            return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not is_staff_or_admin_user(request.user):
+            return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+    def create(self, request, *args, **kwargs):
+        from django.db import transaction
+
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        customer_id = data.get('customer_id') or data.get('customerId')
         shift_id = data.get('shift_id') or data.get('shiftId')
+        order_id = data.get('id') or f"ORD-{uuid.uuid4().hex[:8].upper()}"
+        customer = None
+
+        if getattr(request.user, 'is_authenticated', False):
+            if is_staff_or_admin_user(request.user):
+                if customer_id and customer_id != 'guest':
+                    customer = User.objects.filter(id=customer_id).first()
+            else:
+                if customer_id and customer_id not in {request.user.id, 'guest'}:
+                    raise PermissionDenied('Customers can only place orders for themselves.')
+                customer = request.user
+        elif customer_id and customer_id != 'guest':
+            raise ValidationError({'customer_id': 'Guest checkout cannot set a registered customer id.'})
+
         shift = None
         if shift_id:
             shift = Shift.objects.filter(id=shift_id).first()
 
-        order_id = data.get('id') or f"ORD-{uuid.uuid4().hex[:8].upper()}"
-        
+        items_data = request.data.get('items', [])
+        if not isinstance(items_data, list) or not items_data:
+            raise ValidationError({'items': 'At least one order item is required.'})
+
         with transaction.atomic():
-             order = Order.objects.create(
-                 id=order_id,
-                 customer=customer,
-                 customer_name=data.get('customer_name') or data.get('customer'),
-                 total=data.get('total', 0),
-                 status=data.get('status', 'Pending'),
-                 paymentMethod=data.get('paymentMethod'),
-                 deliveryMethod=data.get('deliveryMethod'),
-                 phone=data.get('phone'),
-                 email=data.get('email'),
-                 note=data.get('note'),
-                 shippingAddress=data.get('shippingAddress'),
-                 discount=data.get('discount', 0),
-                 couponCode=data.get('couponCode'),
-                 points_redeemed=data.get('points_redeemed') or data.get('pointsToRedeem') or 0,
-                 shift=shift
-             )
-             items_data = request.data.get('items', [])
-             for item in items_data:
-                 prod_id = item.get('id') or item.get('product_id')
-                 qty = int(item.get('quantity', 1))
-                 var_id = item.get('variantId') or item.get('variant_id')
-                 
-                 # 1. Create OrderItem
-                 order_item = OrderItem.objects.create(
-                     order=order,
-                     product_id=prod_id,
-                     name=item.get('name', ''),
-                     price=float(item.get('price', 0) or 0),
-                     cost_price=float(item.get('cost_price', 0) or 0),
-                     quantity=qty,
-                     selectedColor=item.get('selectedColor', ''),
-                     selectedSize=item.get('selectedSize', ''),
-                     variant_id=var_id
-                 )
+            prepared_items = []
+            subtotal = 0.0
 
-                 # 2. Logic for Serial Numbers
-                 if prod_id:
-                     try:
-                         product = Product.objects.select_for_update().get(id=prod_id)
-                         
-                         # Handle Serial Numbers if required
-                         if product.requires_serial:
-                             provided_serials = item.get('serialNumbers', [])
-                             if len(provided_serials) < qty:
-                                 # In a real app we might raise an error, for now we log it or handle it gracefully
-                                 pass
-                             
-                             for s_num in provided_serials:
-                                 serial_obj = SerialNumber.objects.filter(
-                                     number=s_num, 
-                                     product=product, 
-                                     status='Available'
-                                 ).first()
-                                 
-                                 if serial_obj:
-                                     serial_obj.status = 'Sold'
-                                     serial_obj.order_item = order_item
-                                     serial_obj.save()
+            for item in items_data:
+                prod_id = item.get('id') or item.get('product_id')
+                if not prod_id:
+                    raise ValidationError({'items': 'Every order item must include a product id.'})
 
-                         # Deduct stock (general stock)
-                         if product.stock is not None:
-                             product.stock = max(0, product.stock - qty)
-                             product.save(update_fields=['stock'])
-                         
-                         if var_id:
-                             try:
-                                 variant = ProductVariant.objects.select_for_update().get(id=var_id)
-                                 variant.stock = max(0, variant.stock - qty)
-                                 variant.save(update_fields=['stock'])
-                             except ProductVariant.DoesNotExist:
-                                 pass
-                     except Product.DoesNotExist:
-                         pass
-                         
+                try:
+                    qty = int(item.get('quantity', 1))
+                except (TypeError, ValueError):
+                    raise ValidationError({'items': f'Invalid quantity for product {prod_id}.'})
+
+                if qty <= 0:
+                    raise ValidationError({'items': f'Quantity must be positive for product {prod_id}.'})
+
+                try:
+                    product = Product.objects.select_for_update().get(id=prod_id)
+                except Product.DoesNotExist:
+                    raise ValidationError({'items': f'Product {prod_id} does not exist.'})
+
+                variant = None
+                var_id = item.get('variantId') or item.get('variant_id')
+                if var_id:
+                    try:
+                        variant = ProductVariant.objects.select_for_update().get(id=var_id, product=product)
+                    except ProductVariant.DoesNotExist:
+                        raise ValidationError({'items': f'Variant {var_id} does not exist for product {prod_id}.'})
+
+                available_stock = int(product.stock or 0)
+                if variant is not None:
+                    available_stock = min(available_stock, int(variant.stock or 0))
+
+                if qty > available_stock:
+                    raise ValidationError({'items': f'Insufficient stock for product {product.name or product.id}.'})
+
+                unit_price = get_active_flash_sale_price(product)
+                if variant is not None:
+                    unit_price += float(variant.price_modifier or 0)
+
+                subtotal += unit_price * qty
+                prepared_items.append({
+                    'product': product,
+                    'variant': variant,
+                    'quantity': qty,
+                    'name': product.name or item.get('name', ''),
+                    'price': unit_price,
+                    'cost_price': float(product.cost_price or 0),
+                    'selectedColor': item.get('selectedColor', ''),
+                    'selectedSize': item.get('selectedSize', ''),
+                    'serialNumbers': item.get('serialNumbers', []),
+                })
+
+            delivery_method = data.get('deliveryMethod') or 'shipping'
+            checkout_settings = get_checkout_settings()
+            shipping_fee = 0.0
+            if delivery_method != 'pickup':
+                shipping_fee = float(checkout_settings['flat_rate_shipping'])
+                threshold = float(checkout_settings['free_shipping_threshold'])
+                if threshold > 0 and subtotal >= threshold:
+                    shipping_fee = 0.0
+
+            vat = subtotal * (float(checkout_settings['tax_rate']) / 100)
+            coupon, discount = calculate_coupon_discount_or_raise(data.get('couponCode'), subtotal)
+
+            total_before_points = max(0.0, subtotal + shipping_fee + vat - discount)
+            requested_points = int(data.get('points_redeemed') or data.get('pointsToRedeem') or 0)
+            points_redeemed = 0
+
+            if requested_points:
+                if not customer:
+                    raise ValidationError({'pointsToRedeem': 'Only signed-in customers can redeem points.'})
+                if requested_points < 0:
+                    raise ValidationError({'pointsToRedeem': 'Points redeemed must be zero or greater.'})
+                if requested_points > int(customer.points or 0):
+                    raise ValidationError({'pointsToRedeem': 'Insufficient loyalty points.'})
+                if requested_points > total_before_points:
+                    raise ValidationError({'pointsToRedeem': 'Redeemed points cannot exceed the payable total.'})
+                points_redeemed = requested_points
+
+            order_total = round(max(0.0, total_before_points - points_redeemed), 2)
+
+            order = Order.objects.create(
+                id=order_id,
+                customer=customer,
+                customer_name=data.get('customer_name') or data.get('customer') or (customer.name if customer else None),
+                total=order_total,
+                status=data.get('status', 'Pending'),
+                paymentMethod=data.get('paymentMethod'),
+                deliveryMethod=delivery_method,
+                phone=data.get('phone'),
+                email=data.get('email'),
+                note=data.get('note'),
+                shippingAddress=data.get('shippingAddress'),
+                discount=discount,
+                couponCode=coupon.code if coupon else None,
+                points_redeemed=points_redeemed,
+                shift=shift
+            )
+
+            for prepared_item in prepared_items:
+                order_item = OrderItem.objects.create(
+                    order=order,
+                    product=prepared_item['product'],
+                    name=prepared_item['name'],
+                    price=prepared_item['price'],
+                    cost_price=prepared_item['cost_price'],
+                    quantity=prepared_item['quantity'],
+                    selectedColor=prepared_item['selectedColor'],
+                    selectedSize=prepared_item['selectedSize'],
+                    variant=prepared_item['variant'],
+                )
+
+                if prepared_item['product'].requires_serial:
+                    provided_serials = prepared_item['serialNumbers']
+                    if len(provided_serials) < prepared_item['quantity']:
+                        raise ValidationError({
+                            'items': f'Serial numbers are required for product {prepared_item["product"].name or prepared_item["product"].id}.'
+                        })
+
+                    for serial_number in provided_serials[:prepared_item['quantity']]:
+                        serial_obj = SerialNumber.objects.filter(
+                            number=serial_number,
+                            product=prepared_item['product'],
+                            status='Available'
+                        ).first()
+                        if not serial_obj:
+                            raise ValidationError({'items': f'Serial number {serial_number} is unavailable.'})
+                        serial_obj.status = 'Sold'
+                        serial_obj.order_item = order_item
+                        serial_obj.save()
+
+                prepared_item['product'].stock = int(prepared_item['product'].stock or 0) - prepared_item['quantity']
+                prepared_item['product'].save(update_fields=['stock'])
+
+                if prepared_item['variant'] is not None:
+                    prepared_item['variant'].stock = int(prepared_item['variant'].stock or 0) - prepared_item['quantity']
+                    prepared_item['variant'].save(update_fields=['stock'])
+
+            if coupon:
+                coupon.usage_count = int(coupon.usage_count or 0) + 1
+                coupon.save(update_fields=['usage_count'])
+
+            if customer and points_redeemed:
+                customer.points = int(customer.points or 0) - points_redeemed
+                customer.save(update_fields=['points'])
+
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 @api_view(['POST'])

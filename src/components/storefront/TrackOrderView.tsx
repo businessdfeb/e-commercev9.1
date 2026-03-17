@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Package, Truck, CheckCircle, Clock } from 'lucide-react';
+import { getOrderAccessToken } from '../../utils/orderAccess';
 
-export function TrackOrderView({ onBack }: { onBack: () => void }) {
-  const [orderId, setOrderId] = useState('');
+export function TrackOrderView({ onBack, initialOrderId }: { onBack: () => void, initialOrderId?: string }) {
+  const [orderId, setOrderId] = useState(initialOrderId || '');
+  const [trackingCode, setTrackingCode] = useState('');
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -16,10 +18,14 @@ export function TrackOrderView({ onBack }: { onBack: () => void }) {
     setOrder(null);
 
     try {
-      const res = await fetch(`/api/orders/${orderId}`);
+      const accessToken = trackingCode.trim() || getOrderAccessToken(orderId);
+      const query = accessToken ? `?access_token=${encodeURIComponent(accessToken)}` : '';
+      const res = await fetch(`/api/orders/${orderId}${query}`);
       if (res.ok) {
         const data = await res.json();
         setOrder(data);
+      } else if (res.status === 403) {
+        setError('ໃສ່ tracking access code ໃຫ້ຖືກ ຫຼືໃຊ້ browser ເດີມທີ່ເຄີຍສັ່ງຊື້');
       } else if (res.status === 404) {
         setError('ไม่พบคำสั่งซื้อนี้ กรุณาตรวจสอบหมายเลขแล้วลองใหม่อีกครั้ง');
       } else {
@@ -47,21 +53,38 @@ export function TrackOrderView({ onBack }: { onBack: () => void }) {
         </div>
 
         <div className="p-8">
-          <form onSubmit={handleTrack} className="flex gap-4 mb-8">
-            <input 
-              type="text" 
-              placeholder="หมายเลขคำสั่งซื้อ (เช่น ORD-001)" 
-              className="flex-1 px-6 py-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-600 focus:border-transparent outline-none transition-all text-lg"
-              value={orderId}
-              onChange={(e) => setOrderId(e.target.value)}
-            />
-            <button 
-              type="submit"
-              disabled={loading || !orderId.trim()}
-              className="bg-indigo-600 text-white px-8 py-4 rounded-xl font-bold hover:bg-indigo-700 transition-colors disabled:opacity-50"
-            >
-              {loading ? 'กำลังค้นหา...' : 'ติดตาม'}
-            </button>
+          <form onSubmit={handleTrack} className="space-y-4 mb-8">
+            <div className="flex gap-4">
+              <input
+                type="text"
+                placeholder="หมายเลขคำสั่งซื้อ (เช่น ORD-001)"
+                className="flex-1 px-6 py-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-600 focus:border-transparent outline-none transition-all text-lg"
+                value={orderId}
+                onChange={(e) => setOrderId(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={loading || !orderId.trim()}
+                className="bg-indigo-600 text-white px-8 py-4 rounded-xl font-bold hover:bg-indigo-700 transition-colors disabled:opacity-50"
+              >
+                {loading ? 'กำลังค้นหา...' : 'ติดตาม'}
+              </button>
+            </div>
+            <div className="space-y-2">
+              <label className="block text-sm font-semibold text-gray-700">
+                Tracking access code สำหรับ guest
+              </label>
+              <input
+                type="text"
+                placeholder="ใส่ access code หากติดตามจากอุปกรณ์อื่น"
+                className="w-full px-5 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-600 focus:border-transparent outline-none transition-all font-mono"
+                value={trackingCode}
+                onChange={(e) => setTrackingCode(e.target.value)}
+              />
+              <p className="text-xs text-gray-500">
+                ถ้าเปิดจาก browser เดิม ระบบจะพยายามใช้ code ที่บันทึกไว้ให้อัตโนมัติ
+              </p>
+            </div>
           </form>
 
           {error && (
@@ -85,7 +108,7 @@ export function TrackOrderView({ onBack }: { onBack: () => void }) {
 
               <div className="relative">
                 <div className="absolute left-6 top-0 bottom-0 w-0.5 bg-gray-100"></div>
-                
+
                 <div className="space-y-8 relative">
                   <div className={`flex gap-6 ${order.status !== 'Pending' ? 'opacity-100' : 'opacity-50'}`}>
                     <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${order.status !== 'Pending' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-200 text-gray-500'}`}>

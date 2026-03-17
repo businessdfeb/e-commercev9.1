@@ -17,7 +17,7 @@ export function AccountView({ user }: { user: any }) {
   const fetchOrders = async () => {
     try {
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/orders', {
+      const res = await fetch('/api/orders?scope=mine', {
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
@@ -25,10 +25,9 @@ export function AccountView({ user }: { user: any }) {
       if (!res.ok) {
         throw new Error('Failed to fetch orders');
       }
-      const data = await res.json();
-      // Filter orders for this user (by ID or Name)
-      const userOrders = data.filter((o: any) => o.customer_id === user.id || o.customer === user.name);
-      setOrders(userOrders);
+      const payload = await res.json();
+      const rows = Array.isArray(payload) ? payload : payload?.results;
+      setOrders(Array.isArray(rows) ? rows : []);
     } catch (error) {
       console.error('Error fetching orders:', error);
       setOrders(mockOrders.filter(o => o.customer === user?.name));
