@@ -1,0 +1,40 @@
+from django.urls import path, include, re_path
+from rest_framework.routers import DefaultRouter
+from .views import (
+    ProductViewSet, OrderViewSet, login_view, register_view,
+    CategoryViewSet, FlashSaleViewSet, SettingViewSet, KnowledgeBaseViewSet,
+    validate_coupon, create_payment_intent, current_user_view,
+    BatchViewSet, RawMaterialViewSet, ShiftViewSet, StaffDetailViewSet,
+    SerialNumberViewSet,
+    current_shift, open_shift, close_shift, manager_analytics, customers_view
+)
+
+router = DefaultRouter(trailing_slash=False) # Prefer slashless URLs from the frontend
+router.trailing_slash = '/?'  # Accept both /api/products and /api/products/
+router.register(r'products', ProductViewSet)
+router.register(r'orders', OrderViewSet)
+router.register(r'categories', CategoryViewSet)
+router.register(r'flash-sales', FlashSaleViewSet)
+router.register(r'settings', SettingViewSet)
+router.register(r'knowledge-base', KnowledgeBaseViewSet)
+router.register(r'inventory/batches', BatchViewSet)
+router.register(r'inventory/raw-materials', RawMaterialViewSet)
+router.register(r'shifts', ShiftViewSet)
+router.register(r'staff', StaffDetailViewSet)
+router.register(r'serials', SerialNumberViewSet)
+
+urlpatterns = [
+    # Custom paths FIRST (before router) to prevent router from capturing these as <pk>
+    path('shifts/current', current_shift, name='current_shift'),
+    path('shifts/open', open_shift, name='open_shift'),
+    path('shifts/close', close_shift, name='close_shift'),
+    path('login', login_view, name='login'),
+    path('register', register_view, name='register'),
+    path('coupons/validate', validate_coupon, name='validate_coupon'),
+    path('create-payment-intent', create_payment_intent, name='create_payment_intent'),
+    path('analytics/manager', manager_analytics, name='manager_analytics'),
+    path('me', current_user_view, name='current_user'),
+    re_path(r'^customers/?$', customers_view, name='customers'),
+    # Router last
+    path('', include(router.urls)),
+]

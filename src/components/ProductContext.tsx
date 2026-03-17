@@ -1,0 +1,533 @@
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { Product, Category, Batch, RawMaterial } from '../types';
+import { mockProducts } from '../mockData';
+
+export interface FlashSale {
+  id: string;
+  product_id: string;
+  discount_price: number;
+  start_time: string;
+  end_time: string;
+  status: 'Active' | 'Scheduled' | 'Ended';
+}
+
+interface ProductContextType {
+  products: Product[];
+  categories: Category[];
+  flashSales: FlashSale[];
+  showcaseProductIds: string[];
+  batches: Batch[];
+  rawMaterials: RawMaterial[];
+  addProduct: (product: Product) => void;
+  updateProduct: (product: Product) => void;
+  deleteProduct: (id: string) => void;
+  addCategory: (category: Category) => void;
+  updateCategory: (category: Category) => void;
+  deleteCategory: (id: string) => void;
+  addFlashSale: (sale: Omit<FlashSale, 'id' | 'status'>) => void;
+  updateFlashSale: (sale: FlashSale) => void;
+  deleteFlashSale: (id: string) => void;
+  addToShowcase: (productId: string) => void;
+  removeFromShowcase: (productId: string) => void;
+  addBatch: (batch: Batch) => void;
+  updateBatch: (batch: Batch) => void;
+  deleteBatch: (id: string) => void;
+  addRawMaterial: (material: RawMaterial) => void;
+  updateRawMaterial: (material: RawMaterial) => void;
+  deleteRawMaterial: (id: string) => void;
+  refreshProducts: () => Promise<void>;
+}
+
+const ProductContext = createContext<ProductContextType | undefined>(undefined);
+
+export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [flashSales, setFlashSales] = useState<FlashSale[]>([]);
+  const [showcaseProductIds, setShowcaseProductIds] = useState<string[]>([]);
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
+
+  const fetchData = async () => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/products', {
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (!res.ok) {
+        throw new Error('Failed to fetch products');
+      }
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setProducts(data);
+        // Save to offline storage
+        try {
+          const { offlineStore } = await import('../utils/offlineStore');
+          await offlineStore.saveProducts(data);
+        } catch (offlineErr) {
+          console.error('Error saving products to offline storage:', offlineErr);
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching products:', err);
+      // Try to load from offline storage if fetch fails
+      try {
+        const { offlineStore } = await import('../utils/offlineStore');
+        const offlineProducts = await offlineStore.getProducts();
+        if (offlineProducts && offlineProducts.length > 0) {
+          console.log('Using offline products');
+          setProducts(offlineProducts);
+        } else {
+          setProducts(mockProducts);
+        }
+      } catch (offlineErr) {
+        setProducts(mockProducts);
+      }
+    }
+  };
+
+  // Initialize with API data
+  useEffect(() => {
+    fetchData();
+
+    // Fetch categories from API
+    const token = localStorage.getItem('prostore_token');
+    fetch('/api/categories', {
+      headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) }
+    })
+      .then(res => res.ok ? res.json() : [])
+      .then(data => { if (Array.isArray(data)) setCategories(data); })
+      .catch(err => console.error('Error fetching categories:', err));
+
+    // Fetch Flash Sales
+    fetch('/api/flash-sales', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
+      .then(res => res.ok ? res.json() : [])
+      .then(data => { if (Array.isArray(data)) setFlashSales(data); })
+      .catch(err => console.error('Error fetching flash sales:', err));
+
+    // Fetch Batches
+    fetch('/api/inventory/batches', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
+      .then(res => res.ok ? res.json() : [])
+      .then(data => { 
+        if (Array.isArray(data)) {
+          setBatches(data.map((b: any) => ({
+            id: b.id,
+            productId: b.product_id || b.product,
+            batchNumber: b.batch_number,
+            expiryDate: b.expiry_date,
+            quantity: b.quantity,
+            status: b.status
+          })));
+        }
+      })
+      .catch(err => console.error('Error fetching batches:', err));
+
+    // Fetch Raw Materials
+    fetch('/api/inventory/raw-materials', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
+      .then(res => res.ok ? res.json() : [])
+      .then(data => { 
+        if (Array.isArray(data)) {
+          setRawMaterials(data.map((r: any) => ({
+            id: r.id,
+            name: r.name,
+            stock: r.stock,
+            unit: r.unit,
+            minStock: r.min_stock
+          })));
+        }
+      })
+      .catch(err => console.error('Error fetching raw materials:', err));
+  }, []);
+
+  // Update showcase automatically whenever products change from backend
+  useEffect(() => {
+    setShowcaseProductIds(products.filter(p => p.featured).map(p => p.id));
+  }, [products]);
+
+  // Product CRUD with API
+  const addProduct = async (product: Product) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/products', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(product)
+      });
+      if (res.ok) {
+        // Use server-returned data so the ID always matches the DB record
+        const savedProduct = await res.json();
+        setProducts(prev => [...prev, savedProduct]);
+      } else {
+        console.error('Failed to add product:', await res.text());
+      }
+    } catch (err) {
+      console.error('Error adding product:', err);
+    }
+  };
+
+  const updateProduct = async (updatedProduct: Product) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/products/${updatedProduct.id}`, {
+        method: 'PUT',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(updatedProduct)
+      });
+      if (res.ok) {
+        setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+      }
+    } catch (err) {
+      console.error('Error updating product:', err);
+      setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+    }
+  };
+
+  const deleteProduct = async (id: string) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/products/${id}`, {
+        method: 'DELETE',
+        headers: { 
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (res.ok) {
+        setProducts(prev => prev.filter(p => p.id !== id));
+      }
+    } catch (err) {
+      console.error('Error deleting product:', err);
+      setProducts(prev => prev.filter(p => p.id !== id));
+    }
+  };
+
+  // Category CRUD
+  const addCategory = async (category: Category) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/categories', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(category)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCategories(prev => [...prev, { ...category, id: data.id }]);
+      } else {
+        const errorText = await res.text();
+        console.error('Failed to add category:', errorText);
+      }
+    } catch (err) {
+      console.error('Error adding category:', err);
+    }
+  };
+
+  const updateCategory = async (updatedCategory: Category) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/categories/${updatedCategory.id}`, {
+        method: 'PUT',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(updatedCategory)
+      });
+      if (res.ok) {
+        setCategories(prev => prev.map(c => c.id === updatedCategory.id ? updatedCategory : c));
+      }
+    } catch (err) {
+      console.error('Error updating category:', err);
+    }
+  };
+
+  const deleteCategory = async (id: string) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/categories/${id}`, {
+        method: 'DELETE',
+        headers: { 
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (res.ok) {
+        setCategories(prev => prev.filter(c => c.id !== id));
+      }
+    } catch (err) {
+      console.error('Error deleting category:', err);
+    }
+  };
+
+  // Flash Sale CRUD
+  const addFlashSale = async (sale: Omit<FlashSale, 'id' | 'status'>) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/flash-sales', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(sale)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setFlashSales(prev => [...prev, { ...sale, id: data.id, status: 'Active' }]);
+      } else {
+        const errorText = await res.text();
+        console.error('Failed to add flash sale:', errorText);
+      }
+    } catch (err) {
+      console.error('Error adding flash sale:', err);
+    }
+  };
+
+  const updateFlashSale = async (updatedSale: FlashSale) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/flash-sales/${updatedSale.id}`, {
+        method: 'PUT',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(updatedSale)
+      });
+      if (res.ok) {
+        setFlashSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));
+      }
+    } catch (err) {
+      console.error('Error updating flash sale:', err);
+    }
+  };
+
+  const deleteFlashSale = async (id: string) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/flash-sales/${id}`, {
+        method: 'DELETE',
+        headers: { 
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (res.ok) {
+        setFlashSales(prev => prev.filter(s => s.id !== id));
+      }
+    } catch (err) {
+      console.error('Error deleting flash sale:', err);
+    }
+  };
+
+  // Showcase CRUD
+  const addToShowcase = (productId: string) => {
+    if (!showcaseProductIds.includes(productId)) {
+      setShowcaseProductIds(prev => [...prev, productId]);
+      // Also update the product's featured status for backward compatibility if needed
+      setProducts(prev => prev.map(p => p.id === productId ? { ...p, featured: true } : p));
+    }
+  };
+
+  const removeFromShowcase = (productId: string) => {
+    setShowcaseProductIds(prev => prev.filter(id => id !== productId));
+    setProducts(prev => prev.map(p => p.id === productId ? { ...p, featured: false } : p));
+  };
+
+  // Batch CRUD
+  const addBatch = async (batch: Batch) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/inventory/batches', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          product_id: batch.productId,
+          batch_number: batch.batchNumber,
+          expiry_date: batch.expiryDate,
+          quantity: batch.quantity,
+          status: batch.status
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setBatches(prev => [...prev, { ...batch, id: data.id }]);
+        // Refresh products to update stock
+        fetchData();
+      } else {
+        const errorText = await res.text();
+        console.error('Failed to add batch:', errorText);
+      }
+    } catch (err) {
+      console.error('Error adding batch:', err);
+    }
+  };
+
+  const updateBatch = async (updatedBatch: Batch) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/inventory/batches/${updatedBatch.id}`, {
+        method: 'PUT',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          quantity: updatedBatch.quantity,
+          status: updatedBatch.status,
+          expiry_date: updatedBatch.expiryDate
+        })
+      });
+      if (res.ok) {
+        setBatches(prev => prev.map(b => b.id === updatedBatch.id ? updatedBatch : b));
+        // Refresh products to update stock
+        fetchData();
+      }
+    } catch (err) {
+      console.error('Error updating batch:', err);
+    }
+  };
+
+  const deleteBatch = async (id: string) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/inventory/batches/${id}`, {
+        method: 'DELETE',
+        headers: { 
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (res.ok) {
+        setBatches(prev => prev.filter(b => b.id !== id));
+        // Refresh products to update stock
+        fetchData();
+      }
+    } catch (err) {
+      console.error('Error deleting batch:', err);
+    }
+  };
+
+  // Raw Material CRUD
+  const addRawMaterial = async (material: RawMaterial) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/inventory/raw-materials', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          name: material.name,
+          stock: material.stock,
+          unit: material.unit,
+          min_stock: material.minStock
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRawMaterials(prev => [...prev, { ...material, id: data.id }]);
+      } else {
+        const errorText = await res.text();
+        console.error('Failed to add raw material:', errorText);
+      }
+    } catch (err) {
+      console.error('Error adding raw material:', err);
+    }
+  };
+
+  const updateRawMaterial = async (updatedMaterial: RawMaterial) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/inventory/raw-materials/${updatedMaterial.id}`, {
+        method: 'PUT',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          name: updatedMaterial.name,
+          stock: updatedMaterial.stock,
+          unit: updatedMaterial.unit,
+          min_stock: updatedMaterial.minStock
+        })
+      });
+      if (res.ok) {
+        setRawMaterials(prev => prev.map(r => r.id === updatedMaterial.id ? updatedMaterial : r));
+      }
+    } catch (err) {
+      console.error('Error updating raw material:', err);
+    }
+  };
+
+  const deleteRawMaterial = async (id: string) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch(`/api/inventory/raw-materials/${id}`, {
+        method: 'DELETE',
+        headers: { 
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (res.ok) {
+        setRawMaterials(prev => prev.filter(r => r.id !== id));
+      }
+    } catch (err) {
+      console.error('Error deleting raw material:', err);
+    }
+  };
+
+  const refreshProducts = async () => {
+    await fetchData();
+  };
+
+  return (
+    <ProductContext.Provider value={{
+      products,
+      categories,
+      flashSales,
+      showcaseProductIds,
+      batches,
+      rawMaterials,
+      addProduct,
+      updateProduct,
+      deleteProduct,
+      addCategory,
+      updateCategory,
+      deleteCategory,
+      addFlashSale,
+      updateFlashSale,
+      deleteFlashSale,
+      addToShowcase,
+      removeFromShowcase,
+      addBatch,
+      updateBatch,
+      deleteBatch,
+      addRawMaterial,
+      updateRawMaterial,
+      deleteRawMaterial,
+      refreshProducts
+    }}>
+      {children}
+    </ProductContext.Provider>
+  );
+};
+
+export const useProducts = () => {
+  const context = useContext(ProductContext);
+  if (context === undefined) {
+    throw new Error('useProducts must be used within a ProductProvider');
+  }
+  return context;
+};

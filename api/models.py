@@ -1,0 +1,275 @@
+from django.db import models
+from django.contrib.auth.models import AbstractUser
+import uuid
+
+
+def generate_prefixed_id(prefix):
+    return f"{prefix}{uuid.uuid4().hex[:8].upper()}"
+
+class User(AbstractUser):
+    id = models.CharField(max_length=100, primary_key=True)
+    role = models.CharField(max_length=50, null=True, blank=True)
+    phone = models.CharField(max_length=50, null=True, blank=True)
+    points = models.IntegerField(default=0)
+    
+    # We allow the old `name` field
+    name = models.CharField(max_length=100, null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('USR-')
+        super().save(*args, **kwargs)
+
+class Product(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    name = models.CharField(max_length=255, null=True, blank=True)
+    price = models.FloatField(null=True, blank=True)
+    cost_price = models.FloatField(default=0)
+    category = models.CharField(max_length=255, null=True, blank=True)
+    category_id = models.CharField(max_length=100, null=True, blank=True)
+    brand = models.CharField(max_length=255, null=True, blank=True)
+    image = models.TextField(null=True, blank=True)
+    stock = models.IntegerField(null=True, blank=True)
+    colors = models.TextField(null=True, blank=True) # JSON strings
+    sizes = models.TextField(null=True, blank=True) # JSON strings
+    rating = models.FloatField(null=True, blank=True)
+    reviewsCount = models.IntegerField(null=True, blank=True)
+    description = models.TextField(null=True, blank=True)
+    sku = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    barcode = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    featured = models.IntegerField(default=0)
+    slug = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    requires_serial = models.BooleanField(default=False)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('PROD-')
+        super().save(*args, **kwargs)
+
+class Category(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    name = models.CharField(max_length=255, null=True, blank=True)
+    slug = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    parent_id = models.CharField(max_length=100, null=True, blank=True)
+    description = models.TextField(null=True, blank=True)
+    image = models.TextField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('CAT-')
+        super().save(*args, **kwargs)
+
+class ProductVariant(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='variants')
+    name = models.CharField(max_length=255, null=True, blank=True)
+    value = models.CharField(max_length=255, null=True, blank=True)
+    price_modifier = models.FloatField(default=0)
+    stock = models.IntegerField(default=0)
+    sku = models.CharField(max_length=100, null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('VAR-')
+        super().save(*args, **kwargs)
+
+class ProductImage(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
+    url = models.TextField(null=True, blank=True)
+    alt_text = models.CharField(max_length=255, null=True, blank=True)
+    is_primary = models.IntegerField(default=0)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('IMG-')
+        super().save(*args, **kwargs)
+
+class StaffDetail(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    salary = models.FloatField(default=0)
+    join_date = models.CharField(max_length=100, null=True, blank=True)
+    status = models.CharField(max_length=50, default='Active')
+    position = models.CharField(max_length=255, null=True, blank=True)
+    department = models.CharField(max_length=255, null=True, blank=True)
+
+class Shift(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
+    start_time = models.DateTimeField(auto_now_add=True, null=True, blank=True)
+    end_time = models.DateTimeField(null=True, blank=True)
+    starting_cash = models.FloatField(default=0)
+    ending_cash = models.FloatField(default=0)
+    actual_cash = models.FloatField(default=0)
+    status = models.CharField(max_length=50, default='Open')
+    notes = models.TextField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('SH-')
+        super().save(*args, **kwargs)
+
+class Order(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    customer = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
+    customer_name = models.CharField(max_length=255, null=True, blank=True) # Fallback if user deleted
+    date = models.DateTimeField(auto_now_add=True, db_index=True, null=True, blank=True)
+    total = models.FloatField(null=True, blank=True)
+    status = models.CharField(max_length=50, null=True, blank=True, db_index=True)
+    trackingNumber = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    deliveryMethod = models.CharField(max_length=100, null=True, blank=True)
+    phone = models.CharField(max_length=50, null=True, blank=True)
+    email = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    note = models.TextField(null=True, blank=True)
+    shippingAddress = models.TextField(null=True, blank=True)
+    paymentMethod = models.CharField(max_length=100, null=True, blank=True)
+    discount = models.FloatField(default=0)
+    couponCode = models.CharField(max_length=100, null=True, blank=True)
+    points_redeemed = models.IntegerField(default=0)
+    shift = models.ForeignKey('Shift', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('ORD-')
+        super().save(*args, **kwargs)
+
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
+    product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True)
+    name = models.CharField(max_length=255, null=True, blank=True) # Snapshot
+    price = models.FloatField(null=True, blank=True)
+    cost_price = models.FloatField(default=0)
+    quantity = models.IntegerField(null=True, blank=True)
+    selectedColor = models.CharField(max_length=50, null=True, blank=True)
+    selectedSize = models.CharField(max_length=50, null=True, blank=True)
+    variant = models.ForeignKey(ProductVariant, on_delete=models.SET_NULL, null=True, blank=True)
+
+class SerialNumber(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    number = models.CharField(max_length=100, unique=True, db_index=True)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='serial_numbers')
+    variant = models.ForeignKey(ProductVariant, on_delete=models.SET_NULL, null=True, blank=True, related_name='serial_numbers')
+    status = models.CharField(max_length=50, default='Available') # Available, Sold, Returned, Damaged
+    order_item = models.ForeignKey(OrderItem, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_serials')
+    last_updated = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('SN-')
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.product.name} - {self.number}"
+
+class Coupon(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    code = models.CharField(max_length=100, unique=True, null=True, blank=True, db_index=True)
+    type = models.CharField(max_length=50, null=True, blank=True)
+    value = models.FloatField(null=True, blank=True)
+    min_spend = models.FloatField(default=0)
+    expiry_date = models.DateTimeField(null=True, blank=True)
+    usage_count = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('CPN-')
+        super().save(*args, **kwargs)
+
+class UserAddress(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='addresses')
+    address = models.TextField(null=True, blank=True)
+    city = models.CharField(max_length=100, null=True, blank=True)
+    district = models.CharField(max_length=100, null=True, blank=True)
+    is_default = models.BooleanField(default=False)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('ADDR-')
+        super().save(*args, **kwargs)
+
+class Setting(models.Model):
+    key = models.CharField(max_length=100, primary_key=True)
+    value = models.TextField(null=True, blank=True)
+
+class KnowledgeBase(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    question = models.TextField(null=True, blank=True)
+    answer = models.TextField(null=True, blank=True)
+    keywords = models.TextField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('KB-')
+        super().save(*args, **kwargs)
+
+class FlashSale(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='flash_sales', null=True, blank=True)
+    discount_price = models.FloatField(null=True, blank=True)
+    start_time = models.DateTimeField(null=True, blank=True)
+    end_time = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('FS-')
+        super().save(*args, **kwargs)
+
+class DeliveryZone(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    name = models.CharField(max_length=255, null=True, blank=True)
+    region = models.CharField(max_length=255, null=True, blank=True)
+    base_fee = models.FloatField(null=True, blank=True)
+    min_order = models.FloatField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+
+class Batch(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True)
+    batch_number = models.CharField(max_length=100, null=True, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    quantity = models.IntegerField(null=True, blank=True)
+    status = models.CharField(max_length=50, null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('BAT-')
+        super().save(*args, **kwargs)
+
+class RawMaterial(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    name = models.CharField(max_length=255, null=True, blank=True)
+    stock = models.IntegerField(null=True, blank=True)
+    unit = models.CharField(max_length=50, null=True, blank=True)
+    min_stock = models.IntegerField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if not self.id:
+            self.id = generate_prefixed_id('RM-')
+        super().save(*args, **kwargs)
+
+class TranslationAudit(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    key = models.CharField(max_length=255, null=True, blank=True)
+    lao = models.TextField(null=True, blank=True)
+    thai = models.TextField(null=True, blank=True)
+    english = models.TextField(null=True, blank=True)
+    status = models.CharField(max_length=50, null=True, blank=True)
+    last_updated = models.DateTimeField(auto_now=True, null=True, blank=True)
+
+class Integration(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    name = models.CharField(max_length=255, null=True, blank=True)
+    provider = models.CharField(max_length=255, null=True, blank=True)
+    type = models.CharField(max_length=100, null=True, blank=True)
+    status = models.CharField(max_length=50, null=True, blank=True)
+    config = models.TextField(null=True, blank=True)
+
+class AuditLog(models.Model):
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    action = models.CharField(max_length=255, null=True, blank=True)
+    details = models.TextField(null=True, blank=True)
+    timestamp = models.DateTimeField(auto_now_add=True, null=True, blank=True)
+    ip_address = models.CharField(max_length=50, null=True, blank=True)
