@@ -18,7 +18,7 @@ import json
 from api.models import (
     User, Product, ProductVariant, Order, OrderItem,
     Shift, Coupon, FlashSale, Category, StaffDetail, DeliveryZone, Setting, AuditLog,
-    KnowledgeBase
+    KnowledgeBase, UserAddress
 )
 
 
@@ -493,6 +493,78 @@ class RegistrationAndRoleTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_login_and_me_include_addresses_shape(self):
+        user = User.objects.create_user(
+            id='user-address-001',
+            username='address@test.com',
+            email='address@test.com',
+            password='pass1234',
+            name='Address User',
+            role='customer'
+        )
+        UserAddress.objects.create(
+            id='addr-001',
+            user=user,
+            address='123 Test St',
+            city='Vientiane',
+            district='Sisattanak',
+            is_default=True,
+        )
+
+        login_response = self.client.post(
+            '/api/login',
+            {'email': 'address@test.com', 'password': 'pass1234'},
+            format='json',
+        )
+        self.assertEqual(login_response.status_code, 200)
+        login_payload = login_response.json()
+        self.assertEqual(login_payload['user']['addresses'][0]['address'], '123 Test St')
+        self.assertEqual(login_payload['user']['addresses'][0]['state'], 'Sisattanak')
+        self.assertEqual(login_payload['user']['wishlist'], [])
+
+        token = login_payload['token']
+        me_response = self.client.get(
+            '/api/me',
+            HTTP_AUTHORIZATION=f'Bearer {token}',
+        )
+        self.assertEqual(me_response.status_code, 200)
+        me_payload = me_response.json()
+        self.assertEqual(me_payload['user']['addresses'][0]['city'], 'Vientiane')
+
+    def test_me_patch_updates_wishlist_and_addresses(self):
+        user = User.objects.create_user(
+            id='user-profile-001',
+            username='profile@test.com',
+            email='profile@test.com',
+            password='pass1234',
+            name='Profile User',
+            role='customer'
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.patch(
+            '/api/me',
+            {
+                'wishlist': ['prod-001', 'prod-002'],
+                'addresses': [
+                    {
+                        'address': '456 Updated Rd',
+                        'city': 'Bangkok',
+                        'state': 'Pathum Wan',
+                        'isDefaultShipping': True,
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()['user']
+        self.assertEqual(payload['wishlist'], ['prod-001', 'prod-002'])
+        self.assertEqual(payload['addresses'][0]['address'], '456 Updated Rd')
+        self.assertEqual(payload['addresses'][0]['state'], 'Pathum Wan')
+        self.assertTrue(payload['addresses'][0]['isDefaultShipping'])
+        self.assertFalse(payload['addresses'][0]['isDefaultBilling'])
+
     def test_non_admin_cannot_create_staff_record(self):
         self.client.force_authenticate(user=self.customer_user)
         response = self.client.post(
@@ -662,12 +734,34 @@ class PermissionHardeningTests(TestCase):
         self.assertIn('tracking access token', response.json()['detail'].lower())
 
     def test_public_order_retrieve_with_valid_tracking_token_returns_limited_payload(self):
+        product = Product.objects.create(
+            id='perm-product-001',
+            name='Visible Product',
+            price=500,
+            stock=10,
+            category='Electronics',
+            image='https://example.com/product.png',
+        )
+        variant = ProductVariant.objects.create(
+            id='perm-variant-001',
+            product=product,
+            name='Color',
+            value='Blue',
+            price_modifier=0,
+            stock=10,
+        )
+        self.order.discount = 25
+        self.order.points_redeemed = 10
+        self.order.couponCode = 'SAVE25'
+        self.order.save(update_fields=['discount', 'points_redeemed', 'couponCode'])
         OrderItem.objects.create(
             order=self.order,
-            product=None,
+            product=product,
             name='Visible Item',
             price=500,
             quantity=1,
+            selectedColor='Blue',
+            variant=variant,
         )
 
         response = self.client.get(
@@ -679,7 +773,46 @@ class PermissionHardeningTests(TestCase):
         self.assertNotIn('email', payload)
         self.assertNotIn('phone', payload)
         self.assertNotIn('shippingAddress', payload)
+        self.assertEqual(payload['customer_name'], 'Perm Customer')
+        self.assertEqual(payload['discount'], 25.0)
+        self.assertEqual(payload['points_redeemed'], 10)
+        self.assertEqual(payload['couponCode'], 'SAVE25')
         self.assertEqual(payload['items'][0]['name'], 'Visible Item')
+        self.assertEqual(payload['items'][0]['product'], product.id)
+        self.assertEqual(payload['items'][0]['productId'], product.id)
+        self.assertEqual(payload['items'][0]['image'], product.image)
+        self.assertEqual(payload['items'][0]['category'], 'Electronics')
+        self.assertEqual(payload['items'][0]['variant'], variant.id)
+        self.assertEqual(payload['items'][0]['variantId'], variant.id)
+        self.assertEqual(payload['items'][0]['variantLabel'], 'Color: Blue')
+
+    def test_customer_order_retrieve_includes_stable_item_display_fields(self):
+        product = Product.objects.create(
+            id='perm-product-002',
+            name='Owned Product',
+            price=700,
+            stock=5,
+            category='Accessories',
+            image='https://example.com/owned-product.png',
+        )
+        OrderItem.objects.create(
+            order=self.order,
+            product=product,
+            name='Owned Product Snapshot',
+            price=700,
+            quantity=2,
+            selectedSize='XL',
+        )
+
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.get(f'/api/orders/{self.order.id}')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['items'][0]['product'], product.id)
+        self.assertEqual(payload['items'][0]['productId'], product.id)
+        self.assertEqual(payload['items'][0]['image'], product.image)
+        self.assertEqual(payload['items'][0]['category'], 'Accessories')
+        self.assertEqual(payload['items'][0]['variantLabel'], 'Size: XL')
 
     def test_coupon_crud_is_admin_write_public_read(self):
         coupon = Coupon.objects.create(

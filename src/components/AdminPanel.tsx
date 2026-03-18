@@ -5,7 +5,6 @@ import {
   Bell, Gift, MessageSquare, Zap, FileText, BarChart3, Globe, Tag,
   Image as ImageIcon, Newspaper, TrendingUp
 } from 'lucide-react';
-import { mockOrders } from '../mockData';
 import { useLanguage } from '../i18n/LanguageContext';
 import POSView from './POSView';
 import ProductCatalog from './ProductCatalog';

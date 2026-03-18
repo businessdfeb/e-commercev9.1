@@ -2,12 +2,32 @@ import React, { useState } from 'react';
 import { ArrowLeft, Package, Truck, CheckCircle, Clock } from 'lucide-react';
 import { getOrderAccessToken } from '../../utils/orderAccess';
 
+const trackingSteps: Array<{
+  key: 'Pending' | 'Processing' | 'Shipped' | 'Delivered';
+  label: string;
+  description: string;
+}> = [
+  { key: 'Pending', label: 'รับคำสั่งซื้อแล้ว', description: 'เราได้รับคำสั่งซื้อของคุณและกำลังดำเนินการ' },
+  { key: 'Processing', label: 'กำลังจัดเตรียมสินค้า', description: 'สินค้ากำลังถูกบรรจุและเตรียมจัดส่ง' },
+  { key: 'Shipped', label: 'อยู่ระหว่างการจัดส่ง', description: 'พัสดุถูกส่งมอบให้บริษัทขนส่งแล้ว' },
+  { key: 'Delivered', label: 'จัดส่งสำเร็จ', description: 'พัสดุถูกจัดส่งถึงมือผู้รับเรียบร้อยแล้ว' },
+];
+
 export function TrackOrderView({ onBack, initialOrderId }: { onBack: () => void, initialOrderId?: string }) {
   const [orderId, setOrderId] = useState(initialOrderId || '');
   const [trackingCode, setTrackingCode] = useState('');
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const getTrackingStepState = (status: string, stepKey: 'Pending' | 'Processing' | 'Shipped' | 'Delivered') => {
+    if (status === 'Cancelled') {
+      return 'cancelled';
+    }
+
+    const statusOrder = ['Pending', 'Processing', 'Shipped', 'Delivered'];
+    return statusOrder.indexOf(stepKey) <= statusOrder.indexOf(status) ? 'complete' : 'upcoming';
+  };
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,9 +38,14 @@ export function TrackOrderView({ onBack, initialOrderId }: { onBack: () => void,
     setOrder(null);
 
     try {
+      const token = localStorage.getItem('prostore_token');
       const accessToken = trackingCode.trim() || getOrderAccessToken(orderId);
       const query = accessToken ? `?access_token=${encodeURIComponent(accessToken)}` : '';
-      const res = await fetch(`/api/orders/${orderId}${query}`);
+      const res = await fetch(`/api/orders/${orderId}${query}`, {
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
+      });
       if (res.ok) {
         const data = await res.json();
         setOrder(data);
@@ -110,45 +135,37 @@ export function TrackOrderView({ onBack, initialOrderId }: { onBack: () => void,
                 <div className="absolute left-6 top-0 bottom-0 w-0.5 bg-gray-100"></div>
 
                 <div className="space-y-8 relative">
-                  <div className={`flex gap-6 ${order.status !== 'Pending' ? 'opacity-100' : 'opacity-50'}`}>
-                    <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${order.status !== 'Pending' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-200 text-gray-500'}`}>
-                      <Package className="w-5 h-5" />
-                    </div>
-                    <div className="pt-3">
-                      <h4 className="font-bold text-gray-900 text-lg">รับคำสั่งซื้อแล้ว</h4>
-                      <p className="text-gray-500 text-sm">เราได้รับคำสั่งซื้อของคุณและกำลังดำเนินการ</p>
-                    </div>
-                  </div>
+                  {trackingSteps.map((step) => {
+                    const state = getTrackingStepState(order.status, step.key);
+                    const isComplete = state === 'complete';
+                    const isCancelled = state === 'cancelled';
+                    const Icon = step.key === 'Pending' ? Package : step.key === 'Processing' ? Clock : step.key === 'Shipped' ? Truck : CheckCircle;
 
-                  <div className={`flex gap-6 ${order.status === 'Processing' || order.status === 'Shipped' || order.status === 'Delivered' ? 'opacity-100' : 'opacity-50'}`}>
-                    <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${order.status === 'Processing' || order.status === 'Shipped' || order.status === 'Delivered' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-200 text-gray-500'}`}>
-                      <Clock className="w-5 h-5" />
+                    return (
+                      <div key={step.key} className={`flex gap-6 ${isComplete ? 'opacity-100' : 'opacity-50'}`}>
+                        <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${
+                          isCancelled
+                            ? 'bg-gray-200 text-gray-500'
+                            : step.key === 'Delivered' && isComplete
+                              ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-200'
+                              : isComplete
+                                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200'
+                                : 'bg-gray-200 text-gray-500'
+                        }`}>
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <div className="pt-3">
+                          <h4 className={`font-bold text-lg ${isComplete && !isCancelled ? 'text-gray-900' : 'text-gray-400'}`}>{step.label}</h4>
+                          <p className="text-gray-500 text-sm">{step.description}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {order.status === 'Cancelled' && (
+                    <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
+                      ຄຳສັ່ງຊື້ນີ້ຖືກຍົກເລີກແລ້ວ
                     </div>
-                    <div className="pt-3">
-                      <h4 className="font-bold text-gray-900 text-lg">กำลังจัดเตรียมสินค้า</h4>
-                      <p className="text-gray-500 text-sm">สินค้ากำลังถูกบรรจุและเตรียมจัดส่ง</p>
-                    </div>
-                  </div>
-
-                  <div className={`flex gap-6 ${order.status === 'Shipped' || order.status === 'Delivered' ? 'opacity-100' : 'opacity-50'}`}>
-                    <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${order.status === 'Shipped' || order.status === 'Delivered' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-200 text-gray-500'}`}>
-                      <Truck className="w-5 h-5" />
-                    </div>
-                    <div className="pt-3">
-                      <h4 className="font-bold text-gray-900 text-lg">อยู่ระหว่างการจัดส่ง</h4>
-                      <p className="text-gray-500 text-sm">พัสดุถูกส่งมอบให้บริษัทขนส่งแล้ว</p>
-                    </div>
-                  </div>
-
-                  <div className={`flex gap-6 ${order.status === 'Delivered' ? 'opacity-100' : 'opacity-50'}`}>
-                    <div className={`w-12 h-12 rounded-full flex items-center justify-center z-10 ${order.status === 'Delivered' ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-200' : 'bg-gray-200 text-gray-500'}`}>
-                      <CheckCircle className="w-5 h-5" />
-                    </div>
-                    <div className="pt-3">
-                      <h4 className="font-bold text-gray-900 text-lg">จัดส่งสำเร็จ</h4>
-                      <p className="text-gray-500 text-sm">พัสดุถูกจัดส่งถึงมือผู้รับเรียบร้อยแล้ว</p>
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
             </div>

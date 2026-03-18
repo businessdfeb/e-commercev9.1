@@ -159,16 +159,33 @@ export interface CartItem extends Product {
   serialNumbers?: string[];
 }
 
+export interface OrderItem {
+  id: string;
+  product?: string;
+  productId?: string;
+  name: string;
+  image?: string;
+  category?: string;
+  price: number;
+  quantity: number;
+  selectedColor?: string;
+  selectedSize?: string;
+  variant?: string;
+  variantId?: string;
+  variantLabel?: string;
+}
+
 export interface Order {
   id: string;
   customer: string;
+  customer_name?: string;
   date: string;
   total: number;
   status: 'Pending' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
   trackingNumber?: string;
   tracking_access_token?: string;
   trackingAccessRequired?: boolean;
-  items?: CartItem[];
+  items?: OrderItem[];
   paymentMethod?: string;
   shippingAddress?: string;
   billingAddress?: string;
@@ -176,6 +193,9 @@ export interface Order {
   phone?: string;
   email?: string;
   note?: string;
+  discount?: number;
+  couponCode?: string;
+  points_redeemed?: number;
 }
 
 export interface CheckoutSuccessPayload {

@@ -4,13 +4,70 @@ from .models import (
     Product, ProductVariant, ProductImage, Order, OrderItem, User,
     Category, FlashSale, Setting, KnowledgeBase,
     Batch, RawMaterial, Shift, StaffDetail, Coupon, SerialNumber, DeliveryZone,
+    UserAddress,
     AuditLog
 )
 
+class UserAddressSerializer(serializers.ModelSerializer):
+    firstName = serializers.SerializerMethodField()
+    lastName = serializers.SerializerMethodField()
+    state = serializers.SerializerMethodField()
+    zipCode = serializers.SerializerMethodField()
+    country = serializers.SerializerMethodField()
+    isDefaultShipping = serializers.SerializerMethodField()
+    isDefaultBilling = serializers.SerializerMethodField()
+
+    class Meta:
+        model = UserAddress
+        fields = [
+            'id',
+            'firstName',
+            'lastName',
+            'address',
+            'city',
+            'state',
+            'zipCode',
+            'country',
+            'isDefaultShipping',
+            'isDefaultBilling',
+        ]
+
+    def get_firstName(self, obj):
+        return ''
+
+    def get_lastName(self, obj):
+        return ''
+
+    def get_state(self, obj):
+        return obj.district or ''
+
+    def get_zipCode(self, obj):
+        return ''
+
+    def get_country(self, obj):
+        return ''
+
+    def get_isDefaultShipping(self, obj):
+        return bool(obj.is_default_shipping)
+
+    def get_isDefaultBilling(self, obj):
+        return bool(obj.is_default_billing)
+
 class UserSerializer(serializers.ModelSerializer):
+    addresses = UserAddressSerializer(many=True, read_only=True)
+    wishlist = serializers.SerializerMethodField()
+
     class Meta:
         model = User
-        fields = ['id', 'email', 'name', 'role', 'phone', 'points']
+        fields = ['id', 'email', 'name', 'role', 'phone', 'points', 'addresses', 'wishlist']
+
+    def get_wishlist(self, obj):
+        try:
+            value = json.loads(obj.wishlist or '[]')
+        except (TypeError, json.JSONDecodeError):
+            return []
+
+        return value if isinstance(value, list) else []
 
 class BatchSerializer(serializers.ModelSerializer):
     class Meta:
@@ -277,9 +334,57 @@ class ProductSerializer(serializers.ModelSerializer):
         return fs.discount_price if fs else None
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    productId = serializers.SerializerMethodField()
+    variantId = serializers.SerializerMethodField()
+    image = serializers.SerializerMethodField()
+    category = serializers.SerializerMethodField()
+    variantLabel = serializers.SerializerMethodField()
+
     class Meta:
         model = OrderItem
-        fields = '__all__'
+        fields = [
+            'id',
+            'product',
+            'productId',
+            'name',
+            'image',
+            'category',
+            'price',
+            'cost_price',
+            'quantity',
+            'selectedColor',
+            'selectedSize',
+            'variant',
+            'variantId',
+            'variantLabel',
+        ]
+
+    def get_productId(self, obj):
+        return obj.product_id
+
+    def get_variantId(self, obj):
+        return obj.variant_id
+
+    def get_image(self, obj):
+        if obj.product and obj.product.image:
+            return obj.product.image
+        return ''
+
+    def get_category(self, obj):
+        if obj.product and obj.product.category:
+            return obj.product.category
+        return ''
+
+    def get_variantLabel(self, obj):
+        if obj.variant and obj.variant.name and obj.variant.value:
+            return f'{obj.variant.name}: {obj.variant.value}'
+        if obj.selectedColor and obj.selectedSize:
+            return f'Color: {obj.selectedColor}, Size: {obj.selectedSize}'
+        if obj.selectedColor:
+            return f'Color: {obj.selectedColor}'
+        if obj.selectedSize:
+            return f'Size: {obj.selectedSize}'
+        return ''
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)

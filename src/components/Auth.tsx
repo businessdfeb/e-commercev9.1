@@ -55,6 +55,7 @@ export default function Auth({ onLogin, defaultRole = 'customer' }: AuthProps) {
           localStorage.setItem('prostore_token', data.token);
         }
         persistAuthUser(data.user);
+        window.dispatchEvent(new Event('prostore-auth-changed'));
         onLogin(data.user);
       } else {
         setError(data.message || 'Authentication failed');

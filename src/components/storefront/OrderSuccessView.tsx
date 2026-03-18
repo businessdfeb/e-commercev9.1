@@ -67,6 +67,14 @@ export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoA
     }
   };
 
+  const itemsSubtotal = order?.items?.reduce(
+    (sum: number, item: any) => sum + (Number(item.price || 0) * Number(item.quantity || 0)),
+    0,
+  ) || 0;
+  const orderDiscount = Number(order?.discount || 0);
+  const pointsRedeemed = Number(order?.points_redeemed || 0);
+  const billedTo = order?.customer_name || 'Valued Customer';
+
   return (
     <div className="max-w-4xl mx-auto px-4 py-12">
       <div className="bg-white rounded-3xl shadow-xl border border-gray-100 overflow-hidden no-print">
@@ -209,7 +217,7 @@ export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoA
                 <div className="flex justify-between mb-12 pb-8 border-b-2 border-slate-900">
                   <div>
                     <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">Billed To</p>
-                    <p className="font-bold text-slate-900">{order?.customer || 'Valued Customer'}</p>
+                    <p className="font-bold text-slate-900">{billedTo}</p>
                     <p className="text-sm text-slate-500">{order?.email || 'customer@example.com'}</p>
                   </div>
                   <div className="text-right">
@@ -234,20 +242,18 @@ export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoA
                       {order?.items?.map((item: any, index: number) => (
                         <tr key={index}>
                           <td className="py-4">
-                            <p className="font-bold text-slate-900">{item.product?.name || item.name}</p>
-                            {item.variantId && (item.product?.variants || item.variants) ? (
-                              <p className="text-xs text-slate-500 mt-1">
-                                {(item.product?.variants || item.variants).find((v: any) => v.id === item.variantId)?.name}: {(item.product?.variants || item.variants).find((v: any) => v.id === item.variantId)?.value}
-                              </p>
+                            <p className="font-bold text-slate-900">{item.name || 'Product'}</p>
+                            {item.variantLabel ? (
+                              <p className="text-xs text-slate-500 mt-1">{item.variantLabel}</p>
                             ) : (item.selectedColor || item.color || item.selectedSize || item.size) ? (
                               <p className="text-xs text-slate-500 mt-1">
                                 {(item.selectedColor || item.color) && `Color: ${item.selectedColor || item.color}`} {(item.selectedSize || item.size) && `Size: ${item.selectedSize || item.size}`}
                               </p>
-                            ) : null}
+                          ) : null}
                           </td>
                           <td className="py-4 text-center font-medium text-slate-700">{item.quantity}</td>
-                          <td className="py-4 text-right font-medium text-slate-700">฿{(item.product?.price || item.price || 0).toLocaleString()}</td>
-                          <td className="py-4 text-right font-bold text-slate-900">฿{((item.product?.price || item.price || 0) * item.quantity).toLocaleString()}</td>
+                          <td className="py-4 text-right font-medium text-slate-700">฿{Number(item.price || 0).toLocaleString()}</td>
+                          <td className="py-4 text-right font-bold text-slate-900">฿{(Number(item.price || 0) * Number(item.quantity || 0)).toLocaleString()}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -256,32 +262,33 @@ export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoA
 
                 {/* Totals */}
                 <div className="w-full max-w-xs ml-auto space-y-3">
-                  {(() => {
-                    const itemsTotal = order?.items?.reduce((sum: number, item: any) => sum + ((item.product?.price || item.price || 0) * item.quantity), 0) || 0;
-                    const isPickup = order?.deliveryMethod === 'pickup';
-                    const sFee = isPickup ? 0 : (itemsTotal > 1000 ? 0 : 50);
-                    const vAmount = itemsTotal * 0.07;
-                    
-                    return (
-                      <>
-                        <div className="flex justify-between text-slate-500">
-                          <span>Subtotal</span>
-                          <span>฿{itemsTotal.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-500">
-                          <span>Shipping</span>
-                          <span>{isPickup ? '฿0' : (sFee === 0 ? 'FREE' : `฿${sFee}`)}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-500">
-                          <span>VAT (7%)</span>
-                          <span>฿{vAmount.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
-                        </div>
-                      </>
-                    );
-                  })()}
+                  <div className="flex justify-between text-slate-500">
+                    <span>Items</span>
+                    <span>฿{itemsSubtotal.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
+                  </div>
+                  {orderDiscount > 0 && (
+                    <div className="flex justify-between text-slate-500">
+                      <span>Discount</span>
+                      <span>-฿{orderDiscount.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
+                    </div>
+                  )}
+                  {pointsRedeemed > 0 && (
+                    <div className="flex justify-between text-slate-500">
+                      <span>Points redeemed</span>
+                      <span>-฿{pointsRedeemed.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-500">
+                    <span>Delivery</span>
+                    <span className="capitalize">{order?.deliveryMethod || '-'}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>Payment</span>
+                    <span>{order?.paymentMethod || '-'}</span>
+                  </div>
                   <div className="flex justify-between text-xl font-black pt-4 border-t-2 border-slate-900">
-                    <span className="uppercase">Total</span>
-                    <span className="text-indigo-600">฿{order?.total.toLocaleString()}</span>
+                    <span className="uppercase">Charged Total</span>
+                    <span className="text-indigo-600">฿{Number(order?.total || 0).toLocaleString()}</span>
                   </div>
                 </div>
 

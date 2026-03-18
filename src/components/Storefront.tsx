@@ -26,6 +26,7 @@ type ViewState = 'home' | 'pdp' | 'checkout' | 'account' | 'order-success' | 'tr
 export default function Storefront({
   user,
   onLogin,
+  onUserChange,
   cart,
   addToCart,
   updateQuantity,
@@ -34,6 +35,7 @@ export default function Storefront({
 }: {
   user?: any,
   onLogin?: (user: any) => void,
+  onUserChange?: (user: any) => void,
   cart: CartItem[],
   addToCart: (product: Product, quantity?: number, color?: string, size?: string, variantId?: string) => void,
   updateQuantity: (id: string, delta: number, color?: string, size?: string, variantId?: string) => void,
@@ -62,7 +64,6 @@ export default function Storefront({
     }
   }, []);
 
-  // Wishlist State (Local for now, should sync with backend in real app)
   const [wishlist, setWishlist] = useState<string[]>(user?.wishlist || []);
 
   // Sync wishlist when user changes
@@ -74,22 +75,37 @@ export default function Storefront({
     }
   }, [user]);
 
-  const toggleWishlist = (productId: string) => {
+  const toggleWishlist = async (productId: string) => {
     if (!user) {
       setIsAuthOpen(true);
       return;
     }
-    setWishlist(prev => {
-      const newWishlist = prev.includes(productId)
-        ? prev.filter(id => id !== productId)
-        : [...prev, productId];
 
-      // In a real app, we would make an API call here to update the user's profile
-      if (user) {
-        user.wishlist = newWishlist;
+    const nextWishlist = wishlist.includes(productId)
+      ? wishlist.filter(id => id !== productId)
+      : [...wishlist, productId];
+
+    setWishlist(nextWishlist);
+
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const res = await fetch('/api/me', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ wishlist: nextWishlist })
+      });
+      if (!res.ok) {
+        throw new Error('Failed to save wishlist');
       }
-      return newWishlist;
-    });
+      const payload = await res.json();
+      onUserChange?.(payload.user);
+    } catch (err) {
+      console.error('Error saving wishlist:', err);
+      setWishlist(user?.wishlist || []);
+    }
   };
 
   // Search & Filter State
@@ -259,7 +275,7 @@ export default function Storefront({
           />
         )}
         {view === 'account' && (
-          <AccountView user={user} />
+          <AccountView user={user} onUserChange={onUserChange} />
         )}
         {view === 'track-order' && (
           <TrackOrderView onBack={goToHome} initialOrderId={lastOrderId || undefined} />

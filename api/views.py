@@ -11,6 +11,7 @@ from django.db.models import Sum, Count, Max, Q
 from .models import (
     Product, Order, User, Category, FlashSale, Setting, KnowledgeBase, Coupon,
     Batch, RawMaterial, Shift, StaffDetail, SerialNumber, DeliveryZone, AuditLog,
+    UserAddress,
     ProductVariant, OrderItem,
 )
 from .serializers import (
@@ -249,28 +250,24 @@ def calculate_coupon_discount_or_raise(code, subtotal):
 
 
 def build_public_order_payload(order):
-    return {
-        'id': order.id,
-        'date': order.date.isoformat() if order.date else None,
-        'total': float(order.total or 0),
-        'status': order.status,
-        'trackingNumber': order.trackingNumber,
-        'deliveryMethod': order.deliveryMethod,
-        'paymentMethod': order.paymentMethod,
-        'trackingAccessRequired': True,
-        'items': [
-            {
-                'id': item.product_id,
-                'name': item.name,
-                'price': float(item.price or 0),
-                'quantity': item.quantity,
-                'selectedColor': item.selectedColor,
-                'selectedSize': item.selectedSize,
-                'variantId': item.variant_id,
-            }
-            for item in order.items.all()
-        ],
+    serialized = OrderSerializer(order).data
+    allowed_fields = {
+        'id',
+        'date',
+        'total',
+        'status',
+        'trackingNumber',
+        'deliveryMethod',
+        'paymentMethod',
+        'items',
+        'customer_name',
+        'discount',
+        'points_redeemed',
+        'couponCode',
     }
+    payload = {key: serialized[key] for key in allowed_fields if key in serialized}
+    payload['trackingAccessRequired'] = True
+    return payload
 
 
 class IsAdminRole(BasePermission):
@@ -768,12 +765,98 @@ def manager_analytics(request):
     })
 # (datetime imported via django.utils.timezone above — no separate import needed)
 
-@api_view(['GET'])
+def _sync_user_addresses(user, addresses_payload):
+    if not isinstance(addresses_payload, list):
+        raise ValidationError({'addresses': 'Addresses must be an array.'})
+
+    existing_by_id = {address.id: address for address in user.addresses.all()}
+    retained_ids = set()
+
+    for raw_address in addresses_payload:
+        if not isinstance(raw_address, dict):
+            raise ValidationError({'addresses': 'Each address must be an object.'})
+
+        address_id = raw_address.get('id')
+        address_line = (raw_address.get('address') or '').strip()
+        city = (raw_address.get('city') or '').strip()
+        district = (raw_address.get('state') or raw_address.get('district') or '').strip()
+        is_default_shipping = bool(raw_address.get('isDefaultShipping'))
+        is_default_billing = bool(raw_address.get('isDefaultBilling'))
+        is_default = bool(is_default_shipping or is_default_billing)
+
+        if not address_line:
+            raise ValidationError({'addresses': 'Each address must include an address line.'})
+
+        if address_id and address_id in existing_by_id:
+            address = existing_by_id[address_id]
+            address.address = address_line
+            address.city = city
+            address.district = district
+            address.is_default = is_default
+            address.is_default_shipping = is_default_shipping
+            address.is_default_billing = is_default_billing
+            address.save(update_fields=['address', 'city', 'district', 'is_default', 'is_default_shipping', 'is_default_billing'])
+            retained_ids.add(address.id)
+            continue
+
+        created = UserAddress.objects.create(
+            user=user,
+            address=address_line,
+            city=city,
+            district=district,
+            is_default=is_default,
+            is_default_shipping=is_default_shipping,
+            is_default_billing=is_default_billing,
+        )
+        retained_ids.add(created.id)
+
+    if retained_ids:
+        shipping_defaults = user.addresses.filter(id__in=retained_ids, is_default_shipping=True)
+        if shipping_defaults.count() > 1:
+            first_shipping = shipping_defaults.first()
+            shipping_defaults.exclude(id=first_shipping.id).update(is_default_shipping=False)
+
+        billing_defaults = user.addresses.filter(id__in=retained_ids, is_default_billing=True)
+        if billing_defaults.count() > 1:
+            first_billing = billing_defaults.first()
+            billing_defaults.exclude(id=first_billing.id).update(is_default_billing=False)
+
+    user.addresses.exclude(id__in=retained_ids).delete()
+
+@api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def current_user_view(request):
+    if request.method == 'PATCH':
+        data = request.data if isinstance(request.data, dict) else {}
+        user = request.user
+        update_fields = []
+
+        if 'name' in data:
+            user.name = data.get('name') or user.name
+            update_fields.append('name')
+
+        if 'phone' in data:
+            user.phone = data.get('phone') or ''
+            update_fields.append('phone')
+
+        if 'wishlist' in data:
+            wishlist = data.get('wishlist')
+            if not isinstance(wishlist, list) or any(not isinstance(item, str) for item in wishlist):
+                raise ValidationError({'wishlist': 'Wishlist must be an array of product ids.'})
+            user.wishlist = json.dumps(wishlist)
+            update_fields.append('wishlist')
+
+        if update_fields:
+            user.save(update_fields=update_fields)
+
+        if 'addresses' in data:
+            _sync_user_addresses(user, data.get('addresses'))
+
+        user.refresh_from_db()
+
     return Response({
         'success': True,
-        'user': UserSerializer(request.user).data
+        'user': UserSerializer(user if request.method == 'PATCH' else request.user).data
     })
 
 @api_view(['GET'])

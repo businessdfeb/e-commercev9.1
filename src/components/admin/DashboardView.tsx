@@ -632,8 +632,8 @@ export function ActivityLogView({ onNavigate }: { onNavigate?: (tab: string) => 
 export function DashboardView({ onNavigate }: { onNavigate?: (tab: string) => void }) {
   const { t } = useLanguage();
   const { orders } = useOrders();
-  const { customers } = useCustomers();
-  const { products } = useProducts();
+  const { customers, customerError, customerAccessDenied } = useCustomers();
+  const { products, productsError } = useProducts();
 
   const stats = useMemo(() => {
     const totalSales = orders.reduce((sum, order) => sum + order.total, 0);
@@ -677,6 +677,22 @@ export function DashboardView({ onNavigate }: { onNavigate?: (tab: string) => vo
         <KpiCard title={t('totalCustomers')} value={stats.totalCustomers.toLocaleString()} trend="+8.1%" isPositive={true} />
         <KpiCard title={t('avgOrderValue')} value={`฿${Math.round(stats.avgOrderValue).toLocaleString()}`} trend="-2.4%" isPositive={false} />
       </div>
+
+      {productsError && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-900">
+          {productsError}
+        </div>
+      )}
+
+      {customerError && (
+        <div className={`rounded-2xl px-5 py-4 text-sm font-medium ${
+          customerAccessDenied
+            ? 'border border-amber-200 bg-amber-50 text-amber-900'
+            : 'border border-rose-200 bg-rose-50 text-rose-700'
+        }`}>
+          {customerError}
+        </div>
+      )}
 
       {stats.lowStockProducts.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-4">

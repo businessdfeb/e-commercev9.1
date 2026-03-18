@@ -1,12 +1,51 @@
 import React, { useState, useEffect } from 'react';
 import { Package, Heart, MapPin, Gift, Truck, CheckCircle2, Plus } from 'lucide-react';
-import { Order } from '../../types';
-import { mockProducts, mockOrders } from '../../mockData';
+import { Address, Order, UserProfile } from '../../types';
+import { useProducts } from '../ProductContext';
 
-export function AccountView({ user }: { user: any }) {
+const emptyAddressForm = {
+  id: '',
+  firstName: '',
+  lastName: '',
+  address: '',
+  apartment: '',
+  city: '',
+  state: '',
+  zipCode: '',
+  country: 'TH',
+  isDefaultShipping: false,
+  isDefaultBilling: false,
+};
+
+const orderStatusMeta: Record<Order['status'], { badgeClass: string; label: string }> = {
+  Pending: { badgeClass: 'bg-amber-100 text-amber-800', label: 'รอการยืนยัน' },
+  Processing: { badgeClass: 'bg-blue-100 text-blue-800', label: 'กำลังเตรียมจัดส่ง' },
+  Shipped: { badgeClass: 'bg-purple-100 text-purple-800', label: 'อยู่ระหว่างจัดส่ง' },
+  Delivered: { badgeClass: 'bg-green-100 text-green-800', label: 'จัดส่งสำเร็จ' },
+  Cancelled: { badgeClass: 'bg-rose-100 text-rose-800', label: 'ยกเลิกคำสั่งซื้อ' },
+};
+
+const trackingSteps: Array<{
+  key: 'Pending' | 'Processing' | 'Shipped' | 'Delivered';
+  label: string;
+  description: string;
+}> = [
+  { key: 'Pending', label: 'รับคำสั่งซื้อแล้ว', description: 'ระบบได้รับคำสั่งซื้อและกำลังรอตรวจสอบ' },
+  { key: 'Processing', label: 'กำลังจัดเตรียมสินค้า', description: 'สินค้ากำลังถูกจัดแพ็กและเตรียมส่ง' },
+  { key: 'Shipped', label: 'อยู่ระหว่างการจัดส่ง', description: 'พัสดุถูกส่งต่อให้ผู้ให้บริการขนส่งแล้ว' },
+  { key: 'Delivered', label: 'จัดส่งสำเร็จ', description: 'คำสั่งซื้อถูกส่งถึงผู้รับเรียบร้อยแล้ว' },
+];
+
+export function AccountView({ user, onUserChange }: { user: UserProfile & any, onUserChange?: (user: any) => void }) {
+  const { products } = useProducts();
   const [activeTab, setActiveTab] = useState('orders');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersError, setOrdersError] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [profilePic, setProfilePic] = useState<string | null>(user?.profilePic || null);
+  const [isAddressFormOpen, setIsAddressFormOpen] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
+  const [addressForm, setAddressForm] = useState(emptyAddressForm);
 
   useEffect(() => {
     if (user) {
@@ -16,6 +55,7 @@ export function AccountView({ user }: { user: any }) {
 
   const fetchOrders = async () => {
     try {
+      setOrdersError('');
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/orders?scope=mine', {
         headers: {
@@ -30,7 +70,8 @@ export function AccountView({ user }: { user: any }) {
       setOrders(Array.isArray(rows) ? rows : []);
     } catch (error) {
       console.error('Error fetching orders:', error);
-      setOrders(mockOrders.filter(o => o.customer === user?.name));
+      setOrders([]);
+      setOrdersError('Unable to load your order history right now.');
     }
   };
 
@@ -44,6 +85,161 @@ export function AccountView({ user }: { user: any }) {
       };
       reader.readAsDataURL(file);
     }
+  };
+
+  const saveProfile = async (payload: Record<string, unknown>) => {
+    const token = localStorage.getItem('prostore_token');
+    const res = await fetch('/api/me', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      throw new Error('Failed to update profile');
+    }
+    const responsePayload = await res.json();
+    onUserChange?.(responsePayload.user);
+    setProfileError('');
+    return responsePayload.user;
+  };
+
+  const handleRemoveWishlistItem = async (productId: string) => {
+    try {
+      const nextWishlist = (user.wishlist || []).filter((id: string) => id !== productId);
+      await saveProfile({ wishlist: nextWishlist });
+    } catch (error) {
+      console.error('Error updating wishlist:', error);
+      setProfileError('Unable to update wishlist right now.');
+    }
+  };
+
+  const openAddAddressForm = () => {
+    setEditingAddressId(null);
+    setAddressForm({
+      ...emptyAddressForm,
+      isDefaultShipping: (user.addresses || []).length === 0,
+      isDefaultBilling: (user.addresses || []).length === 0,
+    });
+    setIsAddressFormOpen(true);
+  };
+
+  const openEditAddressForm = (addressId: string) => {
+    const currentAddress = (user.addresses || []).find((entry: Address) => entry.id === addressId);
+    if (!currentAddress) return;
+    setEditingAddressId(addressId);
+    setAddressForm({
+      id: currentAddress.id,
+      firstName: currentAddress.firstName || '',
+      lastName: currentAddress.lastName || '',
+      address: currentAddress.address || '',
+      apartment: currentAddress.apartment || '',
+      city: currentAddress.city || '',
+      state: currentAddress.state || '',
+      zipCode: currentAddress.zipCode || '',
+      country: currentAddress.country || 'TH',
+      isDefaultShipping: Boolean(currentAddress.isDefaultShipping),
+      isDefaultBilling: Boolean(currentAddress.isDefaultBilling),
+    });
+    setIsAddressFormOpen(true);
+  };
+
+  const handleDeleteAddress = async (addressId: string) => {
+    const nextAddresses = (user.addresses || []).filter((entry: Address) => entry.id !== addressId);
+    try {
+      await saveProfile({ addresses: nextAddresses });
+    } catch (error) {
+      console.error('Error deleting address:', error);
+      setProfileError('Unable to delete address right now.');
+    }
+  };
+
+  const handleAddressFormChange = (field: keyof typeof addressForm, value: string | boolean) => {
+    setAddressForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleAddressSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!addressForm.lastName.trim() || !addressForm.address.trim() || !addressForm.city.trim() || !addressForm.state.trim() || !addressForm.country.trim()) {
+      setProfileError('Please complete the required address fields.');
+      return;
+    }
+
+    const draftAddress: Address = {
+      id: editingAddressId || `temp-${Date.now()}`,
+      firstName: addressForm.firstName.trim(),
+      lastName: addressForm.lastName.trim(),
+      address: addressForm.address.trim(),
+      apartment: addressForm.apartment.trim(),
+      city: addressForm.city.trim(),
+      state: addressForm.state.trim(),
+      zipCode: addressForm.zipCode.trim(),
+      country: addressForm.country.trim(),
+      isDefaultShipping: addressForm.isDefaultShipping,
+      isDefaultBilling: addressForm.isDefaultBilling,
+    };
+
+    let nextAddresses = editingAddressId
+      ? (user.addresses || []).map((entry: Address) => entry.id === editingAddressId ? draftAddress : entry)
+      : [...(user.addresses || []), draftAddress];
+
+    if (draftAddress.isDefaultShipping) {
+      nextAddresses = nextAddresses.map((entry: Address) => ({
+        ...entry,
+        isDefaultShipping: entry.id === draftAddress.id,
+      }));
+    }
+
+    if (draftAddress.isDefaultBilling) {
+      nextAddresses = nextAddresses.map((entry: Address) => ({
+        ...entry,
+        isDefaultBilling: entry.id === draftAddress.id,
+      }));
+    }
+
+    try {
+      await saveProfile({ addresses: nextAddresses });
+      setIsAddressFormOpen(false);
+      setEditingAddressId(null);
+      setAddressForm(emptyAddressForm);
+    } catch (error) {
+      console.error('Error saving address:', error);
+      setProfileError('Unable to save address right now.');
+    }
+  };
+
+  const formatOrderDate = (value?: string) => {
+    if (!value) return '-';
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+      return value;
+    }
+    return parsed.toLocaleString('th-TH');
+  };
+
+  const getOrderStatusMeta = (status?: Order['status']) =>
+    (status && orderStatusMeta[status]) || orderStatusMeta.Pending;
+
+  const getOrderItemDisplay = (item: any) => {
+    const relatedProduct = products.find((product) =>
+      product.id === item.productId || product.id === item.product || product.id === item.id
+    );
+    return {
+      name: item.name || relatedProduct?.name || 'Product',
+      image: item.image || relatedProduct?.image || '',
+    };
+  };
+
+  const getTrackingStepState = (status: Order['status'], stepKey: 'Pending' | 'Processing' | 'Shipped' | 'Delivered') => {
+    if (status === 'Cancelled') {
+      return 'cancelled';
+    }
+
+    const statusOrder = ['Pending', 'Processing', 'Shipped', 'Delivered'];
+    return statusOrder.indexOf(stepKey) <= statusOrder.indexOf(status) ? 'complete' : 'upcoming';
   };
 
   if (!user) return <div>Please login</div>;
@@ -94,6 +290,11 @@ export function AccountView({ user }: { user: any }) {
 
         {/* Main Content */}
         <div className="lg:col-span-3">
+          {profileError && (
+            <div className="mb-6 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
+              {profileError}
+            </div>
+          )}
           {activeTab === 'wishlist' && (
             <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
               <h2 className="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-2">
@@ -102,9 +303,9 @@ export function AccountView({ user }: { user: any }) {
               {user.wishlist && user.wishlist.length > 0 ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                   {/* We would typically fetch the full product details for the wishlist items here. 
-                      For now, we'll just show a placeholder or mock data if available. */}
+                      Use live catalog data when available. */}
                   {user.wishlist.map((productId: string) => {
-                    const product = mockProducts.find(p => p.id === productId);
+                    const product = products.find(p => p.id === productId);
                     if (!product) return null;
                     return (
                       <div key={productId} className="bg-white rounded border border-slate-200 overflow-hidden hover:shadow-lg transition-all duration-300 flex flex-col">
@@ -115,7 +316,7 @@ export function AccountView({ user }: { user: any }) {
                           <h3 className="text-slate-900 font-medium text-sm leading-snug mb-2 line-clamp-2">{product.name}</h3>
                           <div className="mt-auto pt-3 border-t border-slate-50 flex justify-between items-center">
                             <span className="text-base font-bold text-slate-900 font-mono">฿{product.price.toLocaleString()}</span>
-                            <button className="text-rose-500 hover:text-rose-600 p-2">
+                            <button className="text-rose-500 hover:text-rose-600 p-2" onClick={() => void handleRemoveWishlistItem(productId)}>
                               <Heart className="w-5 h-5 fill-current" />
                             </button>
                           </div>
@@ -137,6 +338,11 @@ export function AccountView({ user }: { user: any }) {
           {activeTab === 'orders' && (
             <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
               <h2 className="text-2xl font-bold text-gray-900 mb-6">ประวัติการสั่งซื้อ & ติดตามพัสดุ</h2>
+              {ordersError && (
+                <div className="mb-6 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm font-medium text-rose-700">
+                  {ordersError}
+                </div>
+              )}
               <div className="space-y-6">
                 {orders.length === 0 ? (
                   <p className="text-gray-500 text-center py-8">ยังไม่มีประวัติการสั่งซื้อ</p>
@@ -150,36 +356,41 @@ export function AccountView({ user }: { user: any }) {
                         </div>
                         <div>
                           <p className="text-sm text-gray-500">วันที่สั่งซื้อ</p>
-                          <p className="font-medium text-gray-900">{order.date}</p>
+                          <p className="font-medium text-gray-900">{formatOrderDate(order.date)}</p>
                         </div>
                         <div>
                           <p className="text-sm text-gray-500">ยอดรวม</p>
                           <p className="font-bold text-indigo-600">฿{order.total.toLocaleString()}</p>
                         </div>
                         <div className="text-right">
-                          <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${
-                            order.status === 'Delivered' ? 'bg-green-100 text-green-800' : 
-                            order.status === 'Shipped' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
-                          }`}>
-                            {order.status === 'Delivered' ? 'จัดส่งสำเร็จ' : order.status === 'Shipped' ? 'อยู่ระหว่างจัดส่ง' : 'กำลังเตรียมจัดส่ง'}
+                          <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${getOrderStatusMeta(order.status).badgeClass}`}>
+                            {getOrderStatusMeta(order.status).label}
                           </span>
                         </div>
                       </div>
 
                       {order.items && (
                         <div className="flex gap-4 mb-6 overflow-x-auto pb-2">
-                          {order.items.map((item, idx) => (
+                          {order.items.map((item, idx) => {
+                            const displayItem = getOrderItemDisplay(item);
+
+                            return (
                             <div key={idx} className="relative shrink-0">
                               <span className="absolute -top-2 -left-2 bg-gray-900 text-white text-xs w-6 h-6 flex items-center justify-center rounded-full border-2 border-white shadow-sm z-10">
                                 {idx + 1}
                               </span>
-                              <img src={item.image} className="w-16 h-16 rounded-lg object-cover bg-gray-100 border border-gray-200" title={item.name} referrerPolicy="no-referrer" />
+                              {displayItem.image ? (
+                                <img src={displayItem.image} className="w-16 h-16 rounded-lg object-cover bg-gray-100 border border-gray-200" title={displayItem.name} referrerPolicy="no-referrer" />
+                              ) : (
+                                <div title={displayItem.name} className="w-16 h-16 rounded-lg bg-gray-100 border border-gray-200 flex items-center justify-center text-gray-400">
+                                  <Package className="w-5 h-5" />
+                                </div>
+                              )}
                             </div>
-                          ))}
+                          )})}
                         </div>
                       )}
 
-                      {/* Tracking Timeline (Mock) */}
                       {order.trackingNumber && (
                         <div className="bg-gray-50 rounded-xl p-4">
                           <div className="flex items-center justify-between mb-4">
@@ -193,31 +404,54 @@ export function AccountView({ user }: { user: any }) {
                                 <span className="text-xs text-gray-500">Order ID:</span> {order.id}
                               </div>
                             </div>
-                            <button className="text-xs text-indigo-600 font-medium hover:underline">ดูรายละเอียด</button>
+                            <span className="text-xs text-gray-500">{order.deliveryMethod === 'pickup' ? 'รับที่ร้าน' : 'จัดส่งถึงที่อยู่'}</span>
                           </div>
                           <div className="relative">
                             <div className="absolute top-2.5 left-2.5 w-0.5 h-full bg-gray-200 -z-10"></div>
                             <div className="space-y-4">
-                              <div className="flex gap-3">
-                                <div className={`w-5 h-5 rounded-full flex items-center justify-center mt-0.5 ${order.status === 'Delivered' ? 'bg-green-500' : 'bg-gray-300'}`}>
-                                <CheckCircle2 className="w-3 h-3 text-white" />
-                              </div>
-                              <div>
-                                <p className={`text-sm font-medium ${order.status === 'Delivered' ? 'text-gray-900' : 'text-gray-400'}`}>พัสดุจัดส่งสำเร็จ</p>
-                              </div>
-                            </div>
-                            <div className="flex gap-3">
-                              <div className="w-5 h-5 rounded-full bg-indigo-500 flex items-center justify-center mt-0.5">
-                                <div className="w-2 h-2 bg-white rounded-full"></div>
-                              </div>
-                              <div>
-                                <p className="text-sm font-medium text-gray-900">พัสดุอยู่ระหว่างการจัดส่ง (ศูนย์กระจายสินค้า)</p>
-                                <p className="text-xs text-gray-500">26 ต.ค. 2023, 08:30 น.</p>
-                              </div>
+                              {trackingSteps.map((step) => {
+                                const state = getTrackingStepState(order.status, step.key);
+                                const isComplete = state === 'complete';
+                                const isCancelled = state === 'cancelled';
+
+                                return (
+                                  <div key={step.key} className="flex gap-3">
+                                    <div className={`w-5 h-5 rounded-full flex items-center justify-center mt-0.5 ${
+                                      isCancelled
+                                        ? 'bg-gray-300'
+                                        : isComplete
+                                          ? 'bg-indigo-500'
+                                          : 'bg-gray-300'
+                                    }`}>
+                                      {isComplete ? (
+                                        <CheckCircle2 className="w-3 h-3 text-white" />
+                                      ) : (
+                                        <div className="w-2 h-2 bg-white rounded-full"></div>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <p className={`text-sm font-medium ${
+                                        isCancelled
+                                          ? 'text-gray-400'
+                                          : isComplete
+                                            ? 'text-gray-900'
+                                            : 'text-gray-400'
+                                      }`}>
+                                        {step.label}
+                                      </p>
+                                      <p className="text-xs text-gray-500">{step.description}</p>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              {order.status === 'Cancelled' && (
+                                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                                  คำสั่งซื้อนี้ถูกยกเลิกแล้ว
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
-                      </div>
                     )}
                   </div>
                 ))
@@ -230,10 +464,87 @@ export function AccountView({ user }: { user: any }) {
             <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
               <div className="flex justify-between items-center mb-6">
                 <h2 className="text-2xl font-bold text-gray-900">ที่อยู่จัดส่ง</h2>
-                <button className="text-sm font-medium text-indigo-600 bg-indigo-50 px-4 py-2 rounded-lg hover:bg-indigo-100 transition-colors flex items-center gap-1">
+                <button onClick={openAddAddressForm} className="text-sm font-medium text-indigo-600 bg-indigo-50 px-4 py-2 rounded-lg hover:bg-indigo-100 transition-colors flex items-center gap-1">
                   <Plus className="w-4 h-4" /> เพิ่มที่อยู่ใหม่
                 </button>
               </div>
+              {isAddressFormOpen && (
+                <form onSubmit={handleAddressSubmit} className="mb-6 rounded-2xl border border-indigo-100 bg-indigo-50/60 p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-bold text-slate-900">
+                      {editingAddressId ? 'แก้ไขที่อยู่' : 'เพิ่มที่อยู่ใหม่'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddressFormOpen(false);
+                        setEditingAddressId(null);
+                        setAddressForm(emptyAddressForm);
+                      }}
+                      className="text-sm text-slate-500 hover:text-slate-700"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">First Name</label>
+                      <input value={addressForm.firstName} onChange={(e) => handleAddressFormChange('firstName', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">Last Name</label>
+                      <input value={addressForm.lastName} onChange={(e) => handleAddressFormChange('lastName', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" required />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">Address</label>
+                    <input value={addressForm.address} onChange={(e) => handleAddressFormChange('address', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">Apartment</label>
+                    <input value={addressForm.apartment} onChange={(e) => handleAddressFormChange('apartment', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">City</label>
+                      <input value={addressForm.city} onChange={(e) => handleAddressFormChange('city', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" required />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">State</label>
+                      <input value={addressForm.state} onChange={(e) => handleAddressFormChange('state', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" required />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">ZIP</label>
+                      <input value={addressForm.zipCode} onChange={(e) => handleAddressFormChange('zipCode', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">Country</label>
+                    <select value={addressForm.country} onChange={(e) => handleAddressFormChange('country', e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5 text-sm">
+                      <option value="TH">Thailand</option>
+                      <option value="LA">Laos</option>
+                      <option value="VN">Vietnam</option>
+                      <option value="SG">Singapore</option>
+                      <option value="US">United States</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-4">
+                    <label className="flex items-center gap-2 text-sm text-slate-700">
+                      <input type="checkbox" checked={addressForm.isDefaultShipping} onChange={(e) => handleAddressFormChange('isDefaultShipping', e.target.checked)} className="rounded text-indigo-600" />
+                      Default shipping
+                    </label>
+                    <label className="flex items-center gap-2 text-sm text-slate-700">
+                      <input type="checkbox" checked={addressForm.isDefaultBilling} onChange={(e) => handleAddressFormChange('isDefaultBilling', e.target.checked)} className="rounded text-indigo-600" />
+                      Default billing
+                    </label>
+                  </div>
+                  <div className="flex justify-end">
+                    <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700">
+                      {editingAddressId ? 'บันทึกการแก้ไข' : 'บันทึกที่อยู่'}
+                    </button>
+                  </div>
+                </form>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {user.addresses?.map((addr: any, idx: number) => (
                   <div key={addr.id || idx} className="border border-gray-200 rounded-2xl p-5 relative group hover:border-indigo-600 transition-colors cursor-pointer">
@@ -251,8 +562,8 @@ export function AccountView({ user }: { user: any }) {
                       {addr.country}
                     </p>
                     <div className="mt-4 flex gap-3 text-xs font-medium text-indigo-600 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button className="hover:underline">แก้ไข</button>
-                      <button className="hover:underline text-red-500">ลบ</button>
+                      <button className="hover:underline" onClick={() => openEditAddressForm(addr.id)}>แก้ไข</button>
+                      <button className="hover:underline text-red-500" onClick={() => void handleDeleteAddress(addr.id)}>ลบ</button>
                     </div>
                   </div>
                 ))}

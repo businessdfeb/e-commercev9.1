@@ -3,7 +3,6 @@ import {
   Users, Search, Filter, Mail, MessageSquare, Trash2, Plus, Tag, FileText, HelpCircle, Save, X, Edit, Star
 } from 'lucide-react';
 import { Customer, Coupon } from '../../types';
-import { mockCustomers } from '../../mockData';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge } from './AdminShared';
 import { useCustomers } from '../CustomerContext';
@@ -80,8 +79,12 @@ export function CRMView() {
         ) : undefined}
       />
 
-      {customerAccessDenied && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+      {customerError && (
+        <div className={`rounded-xl px-4 py-3 text-sm ${
+          customerAccessDenied
+            ? 'border border-amber-200 bg-amber-50 text-amber-800'
+            : 'border border-rose-200 bg-rose-50 text-rose-700'
+        }`}>
           {customerError}
         </div>
       )}

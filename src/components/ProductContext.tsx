@@ -19,6 +19,7 @@ interface ProductContextType {
   showcaseProductIds: string[];
   batches: Batch[];
   rawMaterials: RawMaterial[];
+  productsError: string;
   addProduct: (product: Product) => void;
   updateProduct: (product: Product) => void;
   deleteProduct: (id: string) => void;
@@ -48,6 +49,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [showcaseProductIds, setShowcaseProductIds] = useState<string[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
+  const [productsError, setProductsError] = useState('');
 
   const normalizeListPayload = <T,>(payload: unknown): T[] => {
     if (Array.isArray(payload)) {
@@ -115,7 +117,11 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const fetchData = async () => {
+    const storedUser = getStoredAuthUser();
+    const isAdminConsoleUser = canAccessAdminConsole(storedUser);
+
     try {
+      setProductsError('');
       const token = localStorage.getItem('prostore_token');
       const res = await fetch('/api/products', {
         headers: {
@@ -146,11 +152,20 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (offlineProducts && offlineProducts.length > 0) {
           console.log('Using offline products');
           setProducts(offlineProducts);
+          if (isAdminConsoleUser) {
+            setProductsError('Live catalog is unavailable. Showing offline cached products.');
+          }
         } else {
-          setProducts(mockProducts);
+          setProducts(isAdminConsoleUser ? [] : mockProducts);
+          if (isAdminConsoleUser) {
+            setProductsError('Unable to load product catalog right now.');
+          }
         }
       } catch (offlineErr) {
-        setProducts(mockProducts);
+        setProducts(isAdminConsoleUser ? [] : mockProducts);
+        if (isAdminConsoleUser) {
+          setProductsError('Unable to load product catalog right now.');
+        }
       }
     }
   };
@@ -560,6 +575,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showcaseProductIds,
       batches,
       rawMaterials,
+      productsError,
       addProduct,
       updateProduct,
       deleteProduct,

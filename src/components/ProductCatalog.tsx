@@ -12,7 +12,7 @@ import { consumeAdminNavigationContext } from '../utils/adminNavigation';
 
 export default function ProductCatalog() {
   const { t } = useLanguage();
-  const { products, categories, addProduct, updateProduct, deleteProduct, addCategory, updateCategory, deleteCategory } = useProducts();
+  const { products, categories, productsError, addProduct, updateProduct, deleteProduct, addCategory, updateCategory, deleteCategory } = useProducts();
   const [navigationContext] = useState(() => consumeAdminNavigationContext('pim'));
   const [activeTab, setActiveTab] = useState<'products' | 'categories'>('products');
   const [loading, setLoading] = useState(false);
@@ -27,6 +27,11 @@ export default function ProductCatalog() {
 
   return (
     <div className="space-y-6">
+      {productsError && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-900">
+          {productsError}
+        </div>
+      )}
       <div className="flex gap-4 border-b border-slate-200 mb-6">
         <button 
           onClick={() => setActiveTab('products')}

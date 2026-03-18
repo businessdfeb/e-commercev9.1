@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Customer, KnowledgeBaseEntry } from '../types';
-import { mockCustomers } from '../mockData';
 import { getStoredAuthUser, isAdmin } from '../utils/auth';
 
 interface CustomerContextType {
@@ -80,10 +79,12 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           console.log('Using offline customers');
           setCustomers(offlineCustomers);
         } else {
-          setCustomers(mockCustomers);
+          setCustomers([]);
+          setCustomerError('Unable to load customer data right now.');
         }
       } catch (offlineErr) {
-        setCustomers(mockCustomers);
+        setCustomers([]);
+        setCustomerError('Unable to load customer data right now.');
       }
     }
   };

@@ -3,7 +3,6 @@ import {
   Zap, Plus, Trash2, Star, ShoppingBag, Truck, MapPin, Edit, Save, X, Clock, Image as ImageIcon, Newspaper, ChevronLeft, ChevronRight, TrendingUp, RotateCcw, Download, Upload, Search
 } from 'lucide-react';
 import { Product, DeliveryZone } from '../../types';
-import { mockProducts } from '../../mockData';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge } from './AdminShared';
 import { useMarketing, Slide, NewsItem } from '../MarketingContext';
@@ -15,7 +14,7 @@ import { useSettings } from '../../components/SettingsContext';
 export function FlashSaleView() {
   const { t } = useLanguage();
   const [navigationContext] = useState(() => consumeAdminNavigationContext('flash-sales'));
-  const { flashSales, products, addFlashSale, updateFlashSale, deleteFlashSale } = useProducts();
+  const { flashSales, products, productsError, addFlashSale, updateFlashSale, deleteFlashSale } = useProducts();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState(navigationContext?.search || '');
@@ -65,6 +64,12 @@ export function FlashSaleView() {
           </button>
         }
       />
+
+      {productsError && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-900">
+          {productsError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <KpiCard title={t('activeSales')} value={flashSales.filter(s => s.status === 'Active').length.toString()} trend="0" isPositive={true} />
@@ -188,7 +193,7 @@ export function FlashSaleView() {
 
 export function ShowcaseView() {
   const { t } = useLanguage();
-  const { showcaseProductIds, products, addToShowcase, removeFromShowcase } = useProducts();
+  const { showcaseProductIds, products, productsError, addToShowcase, removeFromShowcase } = useProducts();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   const showcaseProducts = products.filter(p => showcaseProductIds.includes(p.id));
@@ -205,6 +210,12 @@ export function ShowcaseView() {
           </button>
         }
       />
+
+      {productsError && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-900">
+          {productsError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         {showcaseProducts.map(product => (

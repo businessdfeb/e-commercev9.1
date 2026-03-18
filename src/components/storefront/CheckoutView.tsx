@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements } from '@stripe/react-stripe-js';
 import { StripePaymentForm } from './StripePaymentForm';
-import { CartItem, CheckoutSuccessPayload, UserProfile } from '../../types';
+import { Address, CartItem, CheckoutSuccessPayload, UserProfile } from '../../types';
 import { storeOrderAccessToken } from '../../utils/orderAccess';
 import {
   getCheckoutSettingsState,
@@ -15,6 +15,32 @@ import {
 
 const STRIPE_KEY = import.meta.env.VITE_STRIPE_PUBLIC_KEY;
 const stripePromise = STRIPE_KEY ? loadStripe(STRIPE_KEY) : null;
+
+const buildAddressRecord = ({
+  id,
+  firstName,
+  lastName,
+  address,
+  apartment,
+  city,
+  state,
+  zipCode,
+  country,
+  isDefaultShipping = false,
+  isDefaultBilling = false,
+}: Partial<Address> & { address: string; city: string; state: string; country: string }): Address => ({
+  id: id || `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  firstName: firstName || '',
+  lastName: lastName || '',
+  address,
+  apartment: apartment || '',
+  city,
+  state,
+  zipCode: zipCode || '',
+  country,
+  isDefaultShipping,
+  isDefaultBilling,
+});
 
 export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings }: { cart: CartItem[], subtotal: number, onBack: () => void, onSuccess: (result: CheckoutSuccessPayload) => void, user?: UserProfile, settings?: any }) {
   const checkoutSettings = getCheckoutSettingsState(settings, Boolean(stripePromise));
@@ -148,6 +174,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
       const fullName = formData.get('fullName') as string;
       const email = formData.get('email') as string;
       const phone = formData.get('phone') as string;
+      let nextAddresses = [...(user?.addresses || [])];
 
       let finalAddress = 'รับสินค้าที่ร้าน (Store Pickup)';
       let finalBillingAddress = 'รับสินค้าที่ร้าน (Store Pickup)';
@@ -162,6 +189,24 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
           const zip = formData.get('newAddress_zipCode') as string;
           const country = formData.get('newAddress_country') as string;
           finalAddress = `${fn ? fn + ' ' : ''}${ln}, ${addr}${apt ? ' ' + apt : ''}, ${city}, ${state} ${zip}, ${country}`;
+
+          if (user && formData.get('saveAddress')) {
+            nextAddresses = [
+              ...nextAddresses,
+              buildAddressRecord({
+                firstName: fn,
+                lastName: ln,
+                address: addr,
+                apartment: apt,
+                city,
+                state,
+                zipCode: zip,
+                country,
+                isDefaultShipping: nextAddresses.length === 0,
+                isDefaultBilling: nextAddresses.length === 0,
+              }),
+            ];
+          }
         } else {
           const selectedAddr = user.addresses.find((a: any) => a.id === selectedAddressId);
           if (selectedAddr) {
@@ -182,6 +227,24 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
             const zip = formData.get('newBillingAddress_zipCode') as string;
             const country = formData.get('newBillingAddress_country') as string;
             finalBillingAddress = `${fn ? fn + ' ' : ''}${ln}, ${addr}${apt ? ' ' + apt : ''}, ${city}, ${state} ${zip}, ${country}`;
+
+            if (user && formData.get('saveBillingAddress')) {
+              nextAddresses = [
+                ...nextAddresses,
+                buildAddressRecord({
+                  firstName: fn,
+                  lastName: ln,
+                  address: addr,
+                  apartment: apt,
+                  city,
+                  state,
+                  zipCode: zip,
+                  country,
+                  isDefaultShipping: false,
+                  isDefaultBilling: nextAddresses.length === 0,
+                }),
+              ];
+            }
           } else {
             const selectedAddr = user.addresses.find((a: any) => a.id === selectedBillingAddressId);
             if (selectedAddr) {
@@ -198,6 +261,22 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         : note;
 
       const token = localStorage.getItem('prostore_token');
+
+      if (user && JSON.stringify(nextAddresses) !== JSON.stringify(user.addresses || [])) {
+        const profileRes = await fetch('/api/me', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({ addresses: nextAddresses })
+        });
+
+        if (!profileRes.ok) {
+          throw new Error('Unable to save your address details right now.');
+        }
+      }
+
       const orderData = {
         customer_id: user?.id || 'guest',
         customer_name: fullName || 'Guest',

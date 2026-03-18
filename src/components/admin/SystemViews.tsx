@@ -6,7 +6,6 @@ import {
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, AreaChart, Area, PieChart, Pie, Cell
 } from 'recharts';
-import { mockOrders, mockCustomers } from '../../mockData';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge, ProgressBar } from './AdminShared';
 import { translations, Language } from '../../i18n/translations';
@@ -21,7 +20,7 @@ import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
 export function AnalyticsView() {
   const { t } = useLanguage();
   const { orders } = useOrders();
-  const { customers } = useCustomers();
+  const { customers, customerError, customerAccessDenied } = useCustomers();
   
   const analyticsData = React.useMemo(() => {
     // KPI Calculations
@@ -33,7 +32,10 @@ export function AnalyticsView() {
     // Sales Trend Data (Group by Date)
     const salesByDate: Record<string, { sales: number, orders: number }> = {};
     orders.forEach(order => {
-      const date = new Date(order.date).toLocaleDateString('en-US', { weekday: 'short' });
+      const parsed = new Date(order.date);
+      const date = Number.isNaN(parsed.getTime())
+        ? 'Unknown'
+        : parsed.toLocaleDateString('en-US', { weekday: 'short' });
       if (!salesByDate[date]) {
         salesByDate[date] = { sales: 0, orders: 0 };
       }
@@ -58,10 +60,11 @@ export function AnalyticsView() {
     orders.forEach(order => {
       if (order.items) {
         order.items.forEach(item => {
-          if (!categorySales[item.category]) {
-            categorySales[item.category] = 0;
+          const category = item.category || 'Uncategorized';
+          if (!categorySales[category]) {
+            categorySales[category] = 0;
           }
-          categorySales[item.category] += item.price * item.quantity;
+          categorySales[category] += item.price * item.quantity;
         });
       }
     });
@@ -90,6 +93,16 @@ export function AnalyticsView() {
         description={t('analyticsDesc')}
         icon={BarChart3}
       />
+
+      {customerError && (
+        <div className={`rounded-2xl px-5 py-4 text-sm font-medium ${
+          customerAccessDenied
+            ? 'border border-amber-200 bg-amber-50 text-amber-900'
+            : 'border border-rose-200 bg-rose-50 text-rose-700'
+        }`}>
+          {customerError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <KpiCard title={t('totalRevenue')} value={`฿${analyticsData.totalRevenue.toLocaleString()}`} trend="+15%" isPositive={true} />

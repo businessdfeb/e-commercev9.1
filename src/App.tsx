@@ -14,24 +14,35 @@ export default function App() {
   const [user, setUser] = useState<any>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const { t } = useLanguage();
-  const { products, refreshProducts } = useProducts();
+  const { refreshProducts } = useProducts();
+
+  const refreshUserProfile = async () => {
+    const token = localStorage.getItem('prostore_token');
+    if (!token) {
+      setUser(null);
+      clearStoredAuthUser();
+      return null;
+    }
+
+    const res = await fetch('/api/me', {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    });
+    if (!res.ok) {
+      throw new Error('Failed to fetch user');
+    }
+
+    const data = await res.json();
+    setUser(data.user);
+    persistAuthUser(data.user);
+    return data.user;
+  };
 
   useEffect(() => {
     const token = localStorage.getItem('prostore_token');
     if (token) {
-      fetch('/api/me', {
-        headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
-      })
-      .then(res => {
-        if (res.ok) return res.json();
-        throw new Error('Failed to fetch user');
-      })
-      .then(data => {
-        setUser(data.user);
-        persistAuthUser(data.user);
-      })
+      refreshUserProfile()
       .catch(err => {
         console.error('Error fetching user profile:', err);
         localStorage.removeItem('prostore_token');
@@ -45,10 +56,16 @@ export default function App() {
     persistAuthUser(userData);
   };
 
+  const handleUserChange = (userData: any) => {
+    setUser(userData);
+    persistAuthUser(userData);
+  };
+
   const handleLogout = () => {
     setUser(null);
     localStorage.removeItem('prostore_token');
     clearStoredAuthUser();
+    window.dispatchEvent(new Event('prostore-auth-changed'));
     setMode('storefront');
   };
 
@@ -237,6 +254,7 @@ export default function App() {
           <Storefront 
             user={user} 
             onLogin={() => setMode('admin')} 
+            onUserChange={handleUserChange}
             cart={cart}
             addToCart={addToCart}
             updateQuantity={updateQuantity}
@@ -248,16 +266,7 @@ export default function App() {
               // Refresh user profile to update points
               if (user) {
                 try {
-                  const token = localStorage.getItem('prostore_token');
-                  const res = await fetch('/api/me', {
-                    headers: {
-                      'Authorization': `Bearer ${token}`
-                    }
-                  });
-                  if (res.ok) {
-                    const updatedUser = await res.json();
-                    setUser(updatedUser.user);
-                  }
+                  await refreshUserProfile();
                 } catch (err) {
                   console.error('Error refreshing user profile:', err);
                 }

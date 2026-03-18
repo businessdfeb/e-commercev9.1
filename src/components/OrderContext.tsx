@@ -3,6 +3,7 @@ import { Order } from '../types';
 
 interface OrderContextType {
   orders: Order[];
+  refreshOrders: () => Promise<void>;
   addOrder: (orderData: any) => Promise<string | undefined>;
   updateOrder: (order: Order) => Promise<void>;
   deleteOrder: (id: string) => Promise<void>;
@@ -30,67 +31,77 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return [];
   };
 
-  // Initialize with API data
-  useEffect(() => {
-    const fetchData = async () => {
-      const token = localStorage.getItem('prostore_token');
-      if (!token) {
-        setOrders([]);
+  const fetchOrders = async () => {
+    const token = localStorage.getItem('prostore_token');
+    if (!token) {
+      setOrders([]);
+      return;
+    }
+
+    // Quick check if user is admin before fetching all orders
+    /* 
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      if (payload.role !== 'admin') {
+        console.log('OrderContext: User is not admin, skipping all-orders fetch');
+        setOrders([]); // Or some other logic for customers
         return;
       }
+    } catch (e) {
+      // If token is invalid, let the API handle it or just fallback
+    }
+    */
 
-      // Quick check if user is admin before fetching all orders
-      /* 
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        if (payload.role !== 'admin') {
-          console.log('OrderContext: User is not admin, skipping all-orders fetch');
-          setOrders([]); // Or some other logic for customers
-          return;
+    try {
+      const res = await fetch('/api/orders', {
+        headers: {
+          'Authorization': `Bearer ${token}`
         }
-      } catch (e) {
-        // If token is invalid, let the API handle it or just fallback
-      }
-      */
-
-      try {
-        const res = await fetch('/api/orders', {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-        
-        const contentType = res.headers.get("content-type");
-        if (contentType && contentType.includes("application/json")) {
-          const data = await res.json();
-          const normalizedOrders = normalizeOrdersPayload(data);
-          if (res.ok) {
-            setOrders(normalizedOrders);
-          } else if (res.status === 403) {
-            console.warn('OrderContext: Access denied to orders API');
-            setOrders([]);
-          } else {
-            console.warn('Failed to fetch orders:', data);
-            setOrders([]);
-          }
+      });
+      
+      const contentType = res.headers.get("content-type");
+      if (contentType && contentType.includes("application/json")) {
+        const data = await res.json();
+        const normalizedOrders = normalizeOrdersPayload(data);
+        if (res.ok) {
+          setOrders(normalizedOrders);
+        } else if (res.status === 403) {
+          console.warn('OrderContext: Access denied to orders API');
+          setOrders([]);
         } else {
-          // Handle non-JSON responses (like HTML error pages from proxy)
-          if (res.status === 403) {
-            // Silently handle 403 HTML from proxy
-            console.warn('OrderContext: Received 403 Forbidden (HTML) from server/proxy');
-            setOrders([]);
-          } else {
-            const text = await res.text();
-            console.error('Expected JSON but received:', text.substring(0, 100));
-            setOrders([]);
-          }
+          console.warn('Failed to fetch orders:', data);
+          setOrders([]);
         }
-      } catch (err) {
-        console.error('Error fetching orders:', err);
-        setOrders([]);
+      } else {
+        // Handle non-JSON responses (like HTML error pages from proxy)
+        if (res.status === 403) {
+          // Silently handle 403 HTML from proxy
+          console.warn('OrderContext: Received 403 Forbidden (HTML) from server/proxy');
+          setOrders([]);
+        } else {
+          const text = await res.text();
+          console.error('Expected JSON but received:', text.substring(0, 100));
+          setOrders([]);
+        }
       }
+    } catch (err) {
+      console.error('Error fetching orders:', err);
+      setOrders([]);
+    }
+  };
+
+  // Initialize with API data and refresh after login/logout in the same tab.
+  useEffect(() => {
+    fetchOrders();
+
+    const handleAuthChanged = () => {
+      void fetchOrders();
     };
-    fetchData();
+
+    window.addEventListener('prostore-auth-changed', handleAuthChanged);
+    return () => {
+      window.removeEventListener('prostore-auth-changed', handleAuthChanged);
+    };
   }, []);
 
   const addOrder = async (orderData: any) => {
@@ -178,6 +189,7 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <OrderContext.Provider value={{
       orders,
+      refreshOrders: fetchOrders,
       addOrder,
       updateOrder,
       deleteOrder

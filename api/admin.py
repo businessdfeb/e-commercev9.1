@@ -30,7 +30,7 @@ class UserAddressInline(admin.TabularInline):
     model = UserAddress
     extra = 0
     exclude = ('id',)
-    fields = ('id', 'address', 'city', 'district', 'is_default')
+    fields = ('id', 'address', 'city', 'district', 'is_default', 'is_default_shipping', 'is_default_billing')
 
 
 class ProductVariantInline(admin.TabularInline):

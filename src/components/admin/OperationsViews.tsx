@@ -6,7 +6,6 @@ import { useReactToPrint } from 'react-to-print';
 import Barcode from 'react-barcode';
 import html2canvas from 'html2canvas';
 import { Order, Product, Batch, RawMaterial } from '../../types';
-import { mockOrders, mockProducts } from '../../mockData';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge, ProgressBar } from './AdminShared';
 
@@ -24,6 +23,16 @@ export function OMSView() {
   const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm'>('80mm');
   const receiptRef = useRef<HTMLDivElement>(null);
 
+  const getCustomerLabel = (order: Order) => String(order.customer_name || order.customer || 'Guest');
+  const formatOrderDate = (value?: string) => {
+    if (!value) return '-';
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+      return value;
+    }
+    return parsed.toLocaleString('th-TH');
+  };
+
   const handlePrintReceipt = useReactToPrint({
     contentRef: receiptRef,
     documentTitle: `Receipt_${selectedOrder?.id || 'Order'}`,
@@ -31,7 +40,7 @@ export function OMSView() {
 
   const filteredOrders = orders.filter((order) => {
     const searchLower = searchQuery.toLowerCase();
-    const customerLabel = String(order.customer_name || order.customer || '');
+    const customerLabel = getCustomerLabel(order);
     return (
       (order.id.toLowerCase().includes(searchLower)
         || customerLabel.toLowerCase().includes(searchLower))
@@ -122,7 +131,14 @@ export function OMSView() {
     const dataToExport = selectedOrderIds.length > 0 
       ? orders.filter(o => selectedOrderIds.includes(o.id))
       : filteredOrders;
-    const rows = dataToExport.map(o => [o.id, o.customer, o.date, o.total, o.status, o.paymentMethod || '']);
+    const rows = dataToExport.map(o => [
+      o.id,
+      getCustomerLabel(o),
+      formatOrderDate(o.date),
+      o.total,
+      o.status,
+      o.paymentMethod || '',
+    ]);
     const csvContent = [headers, ...rows].map(e => e.join(",")).join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
@@ -248,13 +264,13 @@ export function OMSView() {
                     <td className="px-4 py-3 text-slate-700">
                   <div className="font-semibold flex items-center gap-2">
                     <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-[10px] text-slate-500 font-bold">
-                      {(order.customer_name || order.customer || 'G').toString().charAt(0)}
+                      {getCustomerLabel(order).charAt(0)}
                     </div>
-                    {order.customer_name || order.customer || 'Guest'}
+                    {getCustomerLabel(order)}
                   </div>
                       <div className="text-[10px] text-slate-400 ml-8">{order.email}</div>
                     </td>
-                    <td className="px-4 py-3 text-slate-500 font-mono text-xs">{order.date}</td>
+                    <td className="px-4 py-3 text-slate-500 font-mono text-xs">{formatOrderDate(order.date)}</td>
                     <td className="px-4 py-3 text-slate-900 font-mono text-right font-bold">฿{(order.total || 0).toLocaleString()}</td>
                     <td className="px-4 py-3 text-center"><StatusBadge status={order.status} /></td>
                     <td className="px-4 py-3 text-center">
@@ -276,7 +292,7 @@ export function OMSView() {
               <div className="p-5 border-b border-slate-100 flex justify-between items-start bg-slate-50/50">
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 font-mono">{selectedOrder.id}</h3>
-                  <p className="text-xs text-slate-500 font-mono mt-1">{selectedOrder.date}</p>
+                  <p className="text-xs text-slate-500 font-mono mt-1">{formatOrderDate(selectedOrder.date)}</p>
                 </div>
                 <StatusBadge status={selectedOrder.status} />
               </div>
@@ -288,7 +304,7 @@ export function OMSView() {
                     <Activity className="w-5 h-5" />
                   </div>
                   <div>
-                    <p className="text-sm font-bold text-slate-900">{selectedOrder.customer}</p>
+                    <p className="text-sm font-bold text-slate-900">{getCustomerLabel(selectedOrder)}</p>
                     <p className="text-xs text-slate-500 font-mono">{selectedOrder.email}</p>
                     <p className="text-xs text-slate-500 font-mono">{selectedOrder.phone}</p>
                   </div>
@@ -367,30 +383,30 @@ export function OMSView() {
                     <Activity className="w-3 h-3" /> {t('orderTimeline')}
                   </h4>
                   <div className="relative border-l border-slate-200 ml-3 space-y-6">
-                    <div className="relative pl-6">
-                      <div className="absolute -left-1.5 top-1.5 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-white"></div>
-                      <p className="text-sm font-bold text-slate-900">{t('orderPlaced')}</p>
-                      <p className="text-xs text-slate-500">{selectedOrder.date} 10:00 AM</p>
+                      <div className="relative pl-6">
+                        <div className="absolute -left-1.5 top-1.5 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-white"></div>
+                        <p className="text-sm font-bold text-slate-900">{t('orderPlaced')}</p>
+                      <p className="text-xs text-slate-500">{formatOrderDate(selectedOrder.date)}</p>
                     </div>
                     {['Processing', 'Shipped', 'Delivered'].includes(selectedOrder.status) && (
                       <div className="relative pl-6">
                         <div className="absolute -left-1.5 top-1.5 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-white"></div>
                         <p className="text-sm font-bold text-slate-900">{t('paymentConfirmed')}</p>
-                        <p className="text-xs text-slate-500">{selectedOrder.date} 10:15 AM</p>
+                        <p className="text-xs text-slate-500">{formatOrderDate(selectedOrder.date)}</p>
                       </div>
                     )}
                     {['Shipped', 'Delivered'].includes(selectedOrder.status) && (
                       <div className="relative pl-6">
                         <div className="absolute -left-1.5 top-1.5 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-white"></div>
                         <p className="text-sm font-bold text-slate-900">{t('orderShipped')}</p>
-                        <p className="text-xs text-slate-500">{selectedOrder.date} 02:30 PM</p>
+                        <p className="text-xs text-slate-500">{formatOrderDate(selectedOrder.date)}</p>
                       </div>
                     )}
                     {selectedOrder.status === 'Delivered' && (
                       <div className="relative pl-6">
                         <div className="absolute -left-1.5 top-1.5 w-3 h-3 rounded-full bg-emerald-500 ring-4 ring-white"></div>
                         <p className="text-sm font-bold text-slate-900">{t('delivered')}</p>
-                        <p className="text-xs text-slate-500">{selectedOrder.date} 05:45 PM</p>
+                        <p className="text-xs text-slate-500">{formatOrderDate(selectedOrder.date)}</p>
                       </div>
                     )}
                   </div>
@@ -525,7 +541,7 @@ export function OMSView() {
             <p className="text-xs">Vientiane, Laos</p>
             <p className="text-xs">Tel: +856 20 5555 5555</p>
             <p className="text-xs mt-2 font-bold">{selectedOrder?.id}</p>
-            <p className="text-xs">{selectedOrder?.date}</p>
+            <p className="text-xs">{formatOrderDate(selectedOrder?.date)}</p>
           </div>
           
           <div className="border-t border-b border-black border-dashed py-2 mb-2">
@@ -671,7 +687,7 @@ export function ShiftManagementView() {
 
 export function InventoryView() {
   const { t } = useLanguage();
-  const { products, updateProduct, batches, addBatch, updateBatch, deleteBatch, rawMaterials, addRawMaterial, updateRawMaterial, deleteRawMaterial } = useProducts();
+  const { products, productsError, updateProduct, batches, addBatch, updateBatch, deleteBatch, rawMaterials, addRawMaterial, updateRawMaterial, deleteRawMaterial } = useProducts();
   const [activeSubTab, setActiveSubTab] = useState<'stock' | 'batches' | 'raw'>('stock');
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
   const [isAddBatchModalOpen, setIsAddBatchModalOpen] = useState(false);
@@ -747,6 +763,12 @@ export function InventoryView() {
           </div>
         }
       />
+
+      {productsError && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-900">
+          {productsError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <KpiCard title={t('totalStockValue')} value={`฿${products.reduce((sum, p) => sum + (p.price * p.stock), 0).toLocaleString()}`} trend="+12%" isPositive={true} />

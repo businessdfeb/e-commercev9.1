@@ -24,6 +24,7 @@ class User(AbstractUser):
     )
     phone = models.CharField(max_length=50, null=True, blank=True)
     points = models.IntegerField(default=0)
+    wishlist = models.TextField(default='[]', blank=True)
     
     # We allow the old `name` field
     name = models.CharField(max_length=100, null=True, blank=True)
@@ -214,6 +215,8 @@ class UserAddress(models.Model):
     city = models.CharField(max_length=100, null=True, blank=True)
     district = models.CharField(max_length=100, null=True, blank=True)
     is_default = models.BooleanField(default=False)
+    is_default_shipping = models.BooleanField(default=False)
+    is_default_billing = models.BooleanField(default=False)
 
     def save(self, *args, **kwargs):
         if not self.id:
