@@ -6,6 +6,8 @@ import { Elements } from '@stripe/react-stripe-js';
 import { StripePaymentForm } from './StripePaymentForm';
 import { Address, CartItem, CheckoutSuccessPayload, UserProfile } from '../../types';
 import { storeOrderAccessToken } from '../../utils/orderAccess';
+import { clearApiCache } from '../../utils/apiCache';
+import { invalidateCurrentUserProfile } from '../../utils/sessionUser';
 import {
   getCheckoutSettingsState,
   getDefaultCheckoutPaymentMethod,
@@ -41,6 +43,41 @@ const buildAddressRecord = ({
   isDefaultShipping,
   isDefaultBilling,
 });
+
+const extractFirstErrorMessage = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = extractFirstErrorMessage(item);
+      if (nested) return nested;
+    }
+    return null;
+  }
+  if (value && typeof value === 'object') {
+    for (const nestedValue of Object.values(value as Record<string, unknown>)) {
+      const nested = extractFirstErrorMessage(nestedValue);
+      if (nested) return nested;
+    }
+  }
+  return null;
+};
+
+const parseOrderErrorMessage = async (res: Response): Promise<string> => {
+  const fallback = 'Unable to place your order right now. Please try again.';
+  const rawText = await res.text();
+  if (!rawText) {
+    return fallback;
+  }
+
+  try {
+    const payload = JSON.parse(rawText);
+    return extractFirstErrorMessage(payload) || fallback;
+  } catch {
+    return rawText;
+  }
+};
 
 export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings }: { cart: CartItem[], subtotal: number, onBack: () => void, onSuccess: (result: CheckoutSuccessPayload) => void, user?: UserProfile, settings?: any }) {
   const checkoutSettings = getCheckoutSettingsState(settings, Boolean(stripePromise));
@@ -275,6 +312,7 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
         if (!profileRes.ok) {
           throw new Error('Unable to save your address details right now.');
         }
+        invalidateCurrentUserProfile();
       }
 
       const orderData = {
@@ -308,6 +346,8 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
       }
 
       const data = await res.json();
+      clearApiCache('/api/orders');
+      clearApiCache('/api/orders?scope=mine');
       storeOrderAccessToken(data.id, data.tracking_access_token);
 
       setTimeout(() => {
@@ -897,3 +937,4 @@ export function CheckoutView({ cart, subtotal, onBack, onSuccess, user, settings
     </div>
   );
 }
+

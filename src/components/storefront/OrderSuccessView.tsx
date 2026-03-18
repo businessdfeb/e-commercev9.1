@@ -4,6 +4,7 @@ import { CheckCircle2, Package, ArrowRight, Printer, Download, ShieldCheck, Truc
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { getOrderAccessToken } from '../../utils/orderAccess';
+import { fetchTrackedOrder } from '../../utils/orderLookup';
 
 export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoAccount, onTrackOrder, isLoggedIn }: { orderId: string, trackingAccessToken?: string | null, onGoHome: () => void, onGoAccount: () => void, onTrackOrder: () => void, isLoggedIn: boolean }) {
   const [order, setOrder] = useState<any>(null);
@@ -22,19 +23,16 @@ export function OrderSuccessView({ orderId, trackingAccessToken, onGoHome, onGoA
       try {
         const token = localStorage.getItem('prostore_token');
         const publicAccessToken = trackingAccessToken || getOrderAccessToken(orderId);
-        const query = !token && publicAccessToken
-          ? `?access_token=${encodeURIComponent(publicAccessToken)}`
-          : '';
-        const res = await fetch(`/api/orders/${orderId}${query}`, {
-          headers: {
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-          }
+        const result = await fetchTrackedOrder({
+          orderId,
+          authToken: token,
+          accessToken: !token ? publicAccessToken : null,
+          ttlMs: 1200,
         });
-        if (res.ok) {
-          const data = await res.json();
-          setOrder(data);
+        if (result.ok) {
+          setOrder(result.data);
           setError('');
-        } else if (res.status === 404) {
+        } else if (result.status === 404) {
           setError('ไม่พบข้อมูลคำสั่งซื้อนี้');
         } else {
           setError('ไม่สามารถโหลดรายละเอียดคำสั่งซื้อได้ในขณะนี้');

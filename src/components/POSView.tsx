@@ -135,7 +135,8 @@ export default function POSView() {
         setIsShiftModalOpen(true);
         return;
       }
-      const data = await res.json();
+      const text = await res.text();
+      const data = text ? JSON.parse(text) : null;
       setCurrentShift(data);
       if (!data) setIsShiftModalOpen(true);
     } catch (err) {

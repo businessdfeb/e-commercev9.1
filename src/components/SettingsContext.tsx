@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Settings, DeliveryZone } from '../types';
+import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
+
+const SETTINGS_CACHE_TTL_MS = 10_000;
+const DELIVERY_ZONES_CACHE_TTL_MS = 10_000;
 
 interface SettingsContextType {
   settings: Settings;
@@ -63,6 +67,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   };
 
+  const clearSettingsAuditCache = () => {
+    clearApiCache('/api/audit-logs');
+  };
+
   const mapDeliveryZoneFromApi = (zone: any): DeliveryZone => ({
     id: String(zone.id),
     name: zone.name || zone.region || '',
@@ -101,20 +109,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         setSettingsError('');
         const token = localStorage.getItem('prostore_token');
-        const res = await fetch('/api/settings', {
+        const payload = await fetchJsonWithCache<any>('/api/settings', {
           headers: {
             ...(token ? { 'Authorization': `Bearer ${token}` } : {})
           }
-        });
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 403) {
-            setSettingsError('Settings can only be changed by admin accounts.');
-            return;
-          }
-          throw new Error('Failed to fetch settings');
-        }
-
-        const payload = await res.json();
+        }, SETTINGS_CACHE_TTL_MS);
         const rows = normalizeSettingsRows(payload);
         if (!rows.length) return;
 
@@ -142,14 +141,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const fetchDeliveryZones = async () => {
       try {
         setDeliveryZonesError('');
-        const res = await fetch('/api/delivery-zones', {
+        const payload = await fetchJsonWithCache<any>('/api/delivery-zones', {
           headers: getAuthHeaders()
-        });
-        if (!res.ok) {
-          throw new Error('Failed to fetch delivery zones');
-        }
-
-        const payload = await res.json();
+        }, DELIVERY_ZONES_CACHE_TTL_MS);
         const rows = Array.isArray(payload) ? payload : payload?.results;
         if (Array.isArray(rows)) {
           setDeliveryZones(rows.map(mapDeliveryZoneFromApi));
@@ -171,6 +165,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     try {
       const token = localStorage.getItem('prostore_token');
+      clearApiCache('/api/settings');
       for (const [key, value] of Object.entries(newSettings)) {
         const payload = { value: JSON.stringify(value) };
         const updateRes = await fetch(`/api/settings/${key}`, {
@@ -208,6 +203,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         throw new Error(`Failed to save setting ${key}`);
       }
+      clearSettingsAuditCache();
     } catch (err) {
       console.error('Error updating settings:', err);
       setSettings(previousSettings);
@@ -234,6 +230,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       const savedZone = await res.json();
+      clearApiCache('/api/delivery-zones');
+      clearSettingsAuditCache();
       setDeliveryZones(prev => [...prev, mapDeliveryZoneFromApi(savedZone)]);
     } catch (err) {
       console.error('Error adding delivery zone:', err);
@@ -260,6 +258,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       const savedZone = await res.json();
+      clearApiCache('/api/delivery-zones');
+      clearSettingsAuditCache();
       setDeliveryZones(prev => prev.map(z => z.id === updatedZone.id ? mapDeliveryZoneFromApi(savedZone) : z));
     } catch (err) {
       console.error('Error updating delivery zone:', err);
@@ -284,6 +284,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         throw new Error('Failed to delete delivery zone');
       }
 
+      clearApiCache('/api/delivery-zones');
+      clearSettingsAuditCache();
       setDeliveryZones(prev => prev.filter(z => z.id !== id));
     } catch (err) {
       console.error('Error deleting delivery zone:', err);

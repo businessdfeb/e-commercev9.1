@@ -1,6 +1,9 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Customer, KnowledgeBaseEntry } from '../types';
 import { getStoredAuthUser, isAdmin } from '../utils/auth';
+import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
+
+const KNOWLEDGE_BASE_CACHE_TTL_MS = 10_000;
 
 interface CustomerContextType {
   customers: Customer[];
@@ -32,6 +35,10 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     category: entry.keywords || 'FAQ',
   });
 
+  const clearCustomerAuditCache = () => {
+    clearApiCache('/api/audit-logs');
+  };
+
   const fetchCustomers = async () => {
     const storedUser = getStoredAuthUser();
     if (!isAdmin(storedUser)) {
@@ -45,29 +52,23 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setCustomerError('');
       setCustomerAccessDenied(false);
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/customers', {
+      const data = await fetchJsonWithCache<any>('/api/customers', {
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          setCustomers(data);
-          // Save to offline storage
-          try {
-            const { offlineStore } = await import('../utils/offlineStore');
-            await offlineStore.saveCustomers(data);
-          } catch (offlineErr) {
-            console.error('Error saving customers to offline storage:', offlineErr);
-          }
+
+      if (Array.isArray(data)) {
+        setCustomers(data);
+        // Save to offline storage
+        try {
+          const { offlineStore } = await import('../utils/offlineStore');
+          await offlineStore.saveCustomers(data);
+        } catch (offlineErr) {
+          console.error('Error saving customers to offline storage:', offlineErr);
         }
-      } else if (res.status === 401 || res.status === 403) {
-        setCustomers([]);
-        setCustomerAccessDenied(true);
-        setCustomerError('Customer data is only available to admin accounts.');
       } else {
-        throw new Error('Failed to fetch customers');
+        setCustomers([]);
       }
     } catch (err) {
       console.error('Error fetching customers:', err);
@@ -95,14 +96,17 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const addCustomer = (customer: Customer) => {
+    clearApiCache('/api/customers');
     setCustomers(prev => [...prev, customer]);
   };
 
   const updateCustomer = (updatedCustomer: Customer) => {
+    clearApiCache('/api/customers');
     setCustomers(prev => prev.map(c => c.id === updatedCustomer.id ? updatedCustomer : c));
   };
 
   const deleteCustomer = (id: string) => {
+    clearApiCache('/api/customers');
     setCustomers(prev => prev.filter(c => c.id !== id));
   };
 
@@ -110,15 +114,11 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       setKnowledgeBaseError('');
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/knowledge-base', {
+      const data = await fetchJsonWithCache<any>('/api/knowledge-base', {
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
-      });
-      if (!res.ok) {
-        throw new Error('Failed to fetch knowledge base');
-      }
-      const data = await res.json();
+      }, KNOWLEDGE_BASE_CACHE_TTL_MS);
       const rows = Array.isArray(data) ? data : data?.results;
       if (Array.isArray(rows)) {
         setKnowledgeBase(rows.map(mapKnowledgeBaseEntry));
@@ -154,6 +154,8 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         throw new Error('Failed to add knowledge base entry');
       }
       const data = await res.json();
+      clearApiCache('/api/knowledge-base');
+      clearCustomerAuditCache();
       setKnowledgeBase(prev => [...prev, mapKnowledgeBaseEntry(data)]);
     } catch (err) {
       console.error('Error adding knowledge base entry:', err);
@@ -187,6 +189,8 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         throw new Error('Failed to update knowledge base entry');
       }
+      clearApiCache('/api/knowledge-base');
+      clearCustomerAuditCache();
     } catch (err) {
       console.error('Error updating knowledge base entry:', err);
       setKnowledgeBase(previous);
@@ -214,6 +218,8 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         throw new Error('Failed to delete knowledge base entry');
       }
+      clearApiCache('/api/knowledge-base');
+      clearCustomerAuditCache();
     } catch (err) {
       console.error('Error deleting knowledge base entry:', err);
       setKnowledgeBase(previous);

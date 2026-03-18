@@ -27,6 +27,7 @@ from django.http import HttpResponse
 from datetime import datetime, timedelta
 import csv
 import json
+import re
 
 
 PRIVILEGED_ROLES = {User.ROLE_STAFF, User.ROLE_ADMIN}
@@ -123,6 +124,15 @@ def describe_knowledge_base_change(entry, action):
     if action == 'updated':
         return f'Updated knowledge base entry "{name}".'
     return f'Deleted knowledge base entry "{name}".'
+
+
+def describe_order_change(order, action):
+    label = order.id
+    if action == 'updated':
+        return f'Updated order "{label}".'
+    if action == 'deleted':
+        return f'Deleted order "{label}".'
+    return f'Updated order "{label}".'
 
 
 def create_audit_log(request, action, details):
@@ -1049,7 +1059,11 @@ class SerialNumberViewSet(viewsets.ModelViewSet):
 @permission_classes([AllowAny])
 def validate_coupon(request):
     code = request.data.get('code')
-    cart_total = float(request.data.get('cartTotal', 0))
+    raw_cart_total = request.data.get('cartTotal', 0)
+    try:
+        cart_total = float(raw_cart_total)
+    except (TypeError, ValueError):
+        return Response({'valid': False, 'message': 'Cart total must be a number'}, status=400)
     
     coupon = Coupon.objects.filter(code=code, is_active=True).first()
     
@@ -1141,6 +1155,15 @@ class OrderViewSet(viewsets.ModelViewSet):
     serializer_class = OrderSerializer
     permission_classes = [AllowAny]
     lookup_field = 'id'
+    MUTABLE_ORDER_FIELDS = {'status', 'trackingNumber'}
+    VALID_ORDER_STATUSES = {'Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'}
+    ALLOWED_STATUS_TRANSITIONS = {
+        'Pending': {'Processing', 'Shipped', 'Delivered', 'Cancelled'},
+        'Processing': {'Shipped', 'Delivered', 'Cancelled'},
+        'Shipped': {'Delivered', 'Cancelled'},
+        'Delivered': set(),
+        'Cancelled': set(),
+    }
 
     def get_queryset(self):
         queryset = (
@@ -1184,17 +1207,122 @@ class OrderViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         if not is_staff_or_admin_user(request.user):
             return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().update(request, *args, **kwargs)
+        return self._apply_order_updates(request)
 
     def partial_update(self, request, *args, **kwargs):
         if not is_staff_or_admin_user(request.user):
             return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().partial_update(request, *args, **kwargs)
+        return self._apply_order_updates(request)
 
     def destroy(self, request, *args, **kwargs):
         if not is_staff_or_admin_user(request.user):
             return Response({'detail': 'Staff or admin access required.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().destroy(request, *args, **kwargs)
+        from django.db import transaction
+
+        order = self.get_object()
+        with transaction.atomic():
+            if order.status != 'Cancelled':
+                self._restore_order_effects(order)
+
+            details = describe_order_change(order, 'deleted')
+            order.delete()
+            create_audit_log(request, 'orders.deleted', details)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _apply_order_updates(self, request):
+        order = self.get_object()
+        raw_updates = request.data if isinstance(request.data, dict) else {}
+        incoming_keys = set(raw_updates.keys())
+        provided_mutable_keys = incoming_keys & self.MUTABLE_ORDER_FIELDS
+        unexpected_keys = incoming_keys - self.MUTABLE_ORDER_FIELDS
+
+        if unexpected_keys:
+            unexpected_list = ', '.join(sorted(unexpected_keys))
+            raise ValidationError({
+                'detail': f'Only status and trackingNumber can be updated for orders. Unexpected fields: {unexpected_list}.'
+            })
+
+        if not provided_mutable_keys:
+            raise ValidationError({
+                'detail': 'Only status and trackingNumber can be updated for orders.'
+            })
+
+        update_fields = []
+        change_messages = []
+
+        if 'status' in provided_mutable_keys:
+            next_status = raw_updates.get('status')
+            if not isinstance(next_status, str) or not next_status.strip():
+                raise ValidationError({'status': 'Order status is required.'})
+            next_status = next_status.strip()
+            if next_status not in self.VALID_ORDER_STATUSES:
+                raise ValidationError({'status': 'Invalid order status.'})
+            if order.status != next_status:
+                allowed_targets = self.ALLOWED_STATUS_TRANSITIONS.get(order.status or '', set())
+                if next_status not in allowed_targets:
+                    raise ValidationError({
+                        'status': f'Cannot change order status from {order.status or "Unknown"} to {next_status}.'
+                    })
+                if next_status == 'Cancelled' and order.status != 'Cancelled':
+                    self._restore_order_effects(order)
+                previous_status = order.status
+                order.status = next_status
+                update_fields.append('status')
+                change_messages.append(
+                    f'status: {previous_status or "Unknown"} -> {next_status}'
+                )
+
+        if 'trackingNumber' in provided_mutable_keys:
+            tracking_number = raw_updates.get('trackingNumber')
+            if tracking_number is None:
+                tracking_number = ''
+            if not isinstance(tracking_number, str):
+                raise ValidationError({'trackingNumber': 'Tracking number must be a string.'})
+            tracking_number = tracking_number.strip()
+            normalized_tracking = tracking_number or None
+            if order.trackingNumber != normalized_tracking:
+                previous_tracking = order.trackingNumber or 'None'
+                order.trackingNumber = normalized_tracking
+                update_fields.append('trackingNumber')
+                change_messages.append(
+                    f'trackingNumber: {previous_tracking} -> {normalized_tracking or "None"}'
+                )
+
+        if update_fields:
+            order.save(update_fields=update_fields)
+            details = f'{describe_order_change(order, "updated")} ({", ".join(change_messages)})'
+            create_audit_log(request, 'orders.updated', details)
+
+        return Response(self.get_serializer(order).data)
+
+    def _restore_order_effects(self, order):
+        restorable_items = list(
+            order.items.select_related('product', 'variant').prefetch_related('assigned_serials')
+        )
+        for order_item in restorable_items:
+            if order_item.product_id:
+                order_item.product.stock = int(order_item.product.stock or 0) + int(order_item.quantity or 0)
+                order_item.product.save(update_fields=['stock'])
+            if order_item.variant_id:
+                order_item.variant.stock = int(order_item.variant.stock or 0) + int(order_item.quantity or 0)
+                order_item.variant.save(update_fields=['stock'])
+
+            assigned_serials = list(order_item.assigned_serials.all())
+            for serial in assigned_serials:
+                serial.status = 'Available'
+                serial.order_item = None
+                serial.save(update_fields=['status', 'order_item'])
+
+        if order.customer_id and int(order.points_redeemed or 0) > 0:
+            order.customer.points = int(order.customer.points or 0) + int(order.points_redeemed or 0)
+            order.customer.save(update_fields=['points'])
+
+        if order.couponCode:
+            coupon = Coupon.objects.filter(code=order.couponCode).first()
+            if coupon and int(coupon.usage_count or 0) > 0:
+                coupon.usage_count = int(coupon.usage_count or 0) - 1
+                coupon.save(update_fields=['usage_count'])
 
     def create(self, request, *args, **kwargs):
         from django.db import transaction
@@ -1219,6 +1347,8 @@ class OrderViewSet(viewsets.ModelViewSet):
         shift = None
         if shift_id:
             shift = Shift.objects.filter(id=shift_id).first()
+            if not shift:
+                raise ValidationError({'shift_id': f'Shift {shift_id} does not exist.'})
 
         items_data = request.data.get('items', [])
         if not isinstance(items_data, list) or not items_data:
@@ -1291,7 +1421,31 @@ class OrderViewSet(viewsets.ModelViewSet):
             coupon, discount = calculate_coupon_discount_or_raise(data.get('couponCode'), subtotal)
 
             total_before_points = max(0.0, subtotal + shipping_fee + vat - discount)
-            requested_points = int(data.get('points_redeemed') or data.get('pointsToRedeem') or 0)
+            raw_requested_points = data.get('points_redeemed')
+            if raw_requested_points in (None, ''):
+                raw_requested_points = data.get('pointsToRedeem')
+
+            if raw_requested_points in (None, ''):
+                requested_points = 0
+            else:
+                try:
+                    if isinstance(raw_requested_points, bool):
+                        raise TypeError
+                    if isinstance(raw_requested_points, int):
+                        requested_points = raw_requested_points
+                    elif isinstance(raw_requested_points, float):
+                        if not raw_requested_points.is_integer():
+                            raise ValueError
+                        requested_points = int(raw_requested_points)
+                    elif isinstance(raw_requested_points, str):
+                        cleaned_points = raw_requested_points.strip()
+                        if not re.fullmatch(r'-?\d+', cleaned_points):
+                            raise ValueError
+                        requested_points = int(cleaned_points)
+                    else:
+                        raise TypeError
+                except (TypeError, ValueError):
+                    raise ValidationError({'pointsToRedeem': 'Points redeemed must be a whole number.'})
             points_redeemed = 0
 
             if requested_points:
@@ -1346,11 +1500,14 @@ class OrderViewSet(viewsets.ModelViewSet):
                         })
 
                     for serial_number in provided_serials[:prepared_item['quantity']]:
-                        serial_obj = SerialNumber.objects.filter(
+                        serial_queryset = SerialNumber.objects.filter(
                             number=serial_number,
                             product=prepared_item['product'],
                             status='Available'
-                        ).first()
+                        )
+                        if prepared_item['variant'] is not None:
+                            serial_queryset = serial_queryset.filter(variant=prepared_item['variant'])
+                        serial_obj = serial_queryset.first()
                         if not serial_obj:
                             raise ValidationError({'items': f'Serial number {serial_number} is unavailable.'})
                         serial_obj.status = 'Sold'
@@ -1423,3 +1580,4 @@ def register_view(request):
         'token': str(refresh.access_token),
         'user': UserSerializer(user).data
     })
+

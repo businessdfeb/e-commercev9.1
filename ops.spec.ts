@@ -4,15 +4,18 @@ const ADMIN_EMAIL = process.env.PLAYWRIGHT_ADMIN_EMAIL || 'smoke_admin@test.com'
 const ADMIN_PASSWORD = process.env.PLAYWRIGHT_ADMIN_PASSWORD || 'pass1234';
 
 async function resetClientState(page: Page) {
-  await page.addInitScript(() => {
+  await page.goto('/');
+  await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();
   });
 }
 
 async function openAdminAuth(page: Page) {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Admin Console' }).click();
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const adminConsoleButton = page.getByRole('button', { name: 'Admin Console' });
+  await expect(adminConsoleButton).toBeVisible();
+  await adminConsoleButton.click();
   await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
 }
 
@@ -26,6 +29,20 @@ async function loginAsAdmin(page: Page) {
   await openAdminAuth(page);
   await loginFromAdminAuth(page, ADMIN_EMAIL, ADMIN_PASSWORD);
   await expect(page.getByRole('heading', { name: 'Dashboard' }).first()).toBeVisible();
+}
+
+async function expectInventoryStock(page: Page, productName: string, expectedStock: number) {
+  const inventoryNav = page.locator('#nav-inventory');
+  await inventoryNav.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.getElementById('nav-inventory')?.click());
+  await expect(page.locator('#inventory-view')).toBeVisible();
+  const stockTab = page.locator('#inventory-view button').filter({ hasText: /stock levels/i }).first();
+  if (await stockTab.count()) {
+    await stockTab.click();
+  }
+  const stockRow = page.locator('#inventory-view tbody tr').filter({ hasText: productName }).first();
+  await expect(stockRow).toBeVisible({ timeout: 20000 });
+  await expect(stockRow).toContainText(String(expectedStock));
 }
 
 test.beforeEach(async ({ page }) => {
@@ -112,12 +129,12 @@ test('admin can update order status in OMS', async ({ page }) => {
   const productList = Array.isArray(productsPayload)
     ? productsPayload
     : (productsPayload?.results || []);
-  if (!productList.length) {
-    throw new Error('No products available to create an OMS order.');
+  const product = productList.find((item: any) => (item.stock ?? 0) > 0);
+  if (!product) {
+    throw new Error('No in-stock products available to create an OMS order.');
   }
-  const product = productList[0];
 
-  await page.request.post('/api/orders', {
+  const createOrderResponse = await page.request.post('/api/orders', {
     headers: {
       Authorization: `Bearer ${loginPayload.token}`,
     },
@@ -142,6 +159,9 @@ test('admin can update order status in OMS', async ({ page }) => {
       ],
     },
   });
+  if (!createOrderResponse.ok()) {
+    throw new Error(`Unable to create OMS order: ${createOrderResponse.status()} ${await createOrderResponse.text()}`);
+  }
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Admin Console' }).click();
@@ -176,4 +196,206 @@ test('admin can update order status in OMS', async ({ page }) => {
   await deliveredButton.click();
   await deliveredResponse;
   await expect(detailPanel.locator('#oms-action-mark-delivered')).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Activity Log' }).click();
+  await expect(page.getByRole('heading', { name: 'Activity Log' }).first()).toBeVisible();
+  await page.locator('input[placeholder="Search"]').first().fill(orderId);
+  await expect(page.locator('p').filter({ hasText: 'Updated order' }).first()).toBeVisible();
+  await expect(page.getByText(orderId).first()).toBeVisible();
 });
+
+test('admin can cancel an OMS order and restored stock is reflected', async ({ page }) => {
+  const uniqueSuffix = Date.now().toString().slice(-6);
+  const orderId = `ORD-CANCEL-${uniqueSuffix}`;
+  const loginResponse = await page.request.post('/api/login', {
+    data: {
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
+    },
+  });
+  const loginPayload = await loginResponse.json();
+  if (!loginResponse.ok || !loginPayload?.token) {
+    throw new Error('Unable to log in as admin for OMS cancel test.');
+  }
+  const adminUserId = loginPayload.user?.id;
+  await page.addInitScript(({ token, user }) => {
+    localStorage.setItem('prostore_token', token);
+    localStorage.setItem('prostore_user', JSON.stringify(user));
+  }, { token: loginPayload.token, user: loginPayload.user });
+
+  const productsResponse = await page.request.get('/api/products');
+  const productsPayload = await productsResponse.json();
+  const productList = Array.isArray(productsPayload)
+    ? productsPayload
+    : (productsPayload?.results || []);
+  const product = productList.find((item: any) => (item.stock ?? 0) >= 2);
+  if (!product) {
+    throw new Error('No product with enough stock available for OMS cancel test.');
+  }
+  const originalStock = Number(product.stock || 0);
+
+  const createOrderResponse = await page.request.post('/api/orders', {
+    headers: {
+      Authorization: `Bearer ${loginPayload.token}`,
+    },
+    data: {
+      id: orderId,
+      customer_id: adminUserId,
+      customer: loginPayload.user?.name || 'Playwright OMS Cancel',
+      customer_name: loginPayload.user?.name || 'Playwright OMS Cancel',
+      total: product.price || 0,
+      status: 'Pending',
+      deliveryMethod: 'pickup',
+      phone: '02055550000',
+      email: 'oms-cancel-playwright@test.com',
+      items: [
+        {
+          id: product.id,
+          name: product.name,
+          price: product.price || 0,
+          cost_price: product.cost_price || 0,
+          quantity: 1,
+        },
+      ],
+    },
+  });
+  if (!createOrderResponse.ok()) {
+    throw new Error(`Unable to create OMS cancel order: ${createOrderResponse.status()} ${await createOrderResponse.text()}`);
+  }
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Admin Console' }).click();
+  await expect(page.locator('#admin-sidebar')).toBeVisible();
+  const omsNav = page.locator('#nav-oms');
+  await omsNav.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.getElementById('nav-oms')?.click());
+  await expect(page.locator('#oms-view')).toBeVisible();
+
+  const refreshButton = page.getByRole('button', { name: /Refresh|Reload/i });
+  if (await refreshButton.count()) {
+    await refreshButton.first().click();
+  }
+
+  const searchInput = page.locator('#oms-search-input');
+  await searchInput.fill(orderId);
+  const orderRow = page.locator('tr').filter({ hasText: orderId }).first();
+  await expect(orderRow).toBeVisible({ timeout: 20000 });
+  await orderRow.click();
+
+  const detailPanel = page.locator('#oms-order-detail');
+  await expect(detailPanel.getByText(orderId)).toBeVisible();
+
+  const cancelResponse = page.waitForResponse((response) => response.url().includes(`/api/orders/${orderId}`) && response.status() === 200);
+  await detailPanel.locator('#oms-action-cancel').click();
+  await cancelResponse;
+  await expect(detailPanel.locator('#oms-action-cancel')).toBeDisabled();
+
+  await expectInventoryStock(page, product.name, originalStock);
+
+  await page.getByRole('button', { name: 'Activity Log' }).click();
+  await expect(page.getByRole('heading', { name: 'Activity Log' }).first()).toBeVisible();
+  await page.locator('input[placeholder="Search"]').first().fill(orderId);
+  await expect(page.locator('p').filter({ hasText: 'Updated order' }).first()).toBeVisible();
+  await expect(page.getByText(orderId).first()).toBeVisible();
+});
+
+test('admin can delete an OMS order and restored stock is reflected', async ({ page }) => {
+  const uniqueSuffix = Date.now().toString().slice(-6);
+  const orderId = `ORD-DELETE-${uniqueSuffix}`;
+  const loginResponse = await page.request.post('/api/login', {
+    data: {
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
+    },
+  });
+  const loginPayload = await loginResponse.json();
+  if (!loginResponse.ok || !loginPayload?.token) {
+    throw new Error('Unable to log in as admin for OMS delete test.');
+  }
+  const adminUserId = loginPayload.user?.id;
+  await page.addInitScript(({ token, user }) => {
+    localStorage.setItem('prostore_token', token);
+    localStorage.setItem('prostore_user', JSON.stringify(user));
+  }, { token: loginPayload.token, user: loginPayload.user });
+
+  const productsResponse = await page.request.get('/api/products');
+  const productsPayload = await productsResponse.json();
+  const productList = Array.isArray(productsPayload)
+    ? productsPayload
+    : (productsPayload?.results || []);
+  const product = productList.find((item: any) => (item.stock ?? 0) >= 2);
+  if (!product) {
+    throw new Error('No product with enough stock available for OMS delete test.');
+  }
+  const originalStock = Number(product.stock || 0);
+
+  const createOrderResponse = await page.request.post('/api/orders', {
+    headers: {
+      Authorization: `Bearer ${loginPayload.token}`,
+    },
+    data: {
+      id: orderId,
+      customer_id: adminUserId,
+      customer: loginPayload.user?.name || 'Playwright OMS Delete',
+      customer_name: loginPayload.user?.name || 'Playwright OMS Delete',
+      total: product.price || 0,
+      status: 'Pending',
+      deliveryMethod: 'pickup',
+      phone: '02055550000',
+      email: 'oms-delete-playwright@test.com',
+      items: [
+        {
+          id: product.id,
+          name: product.name,
+          price: product.price || 0,
+          cost_price: product.cost_price || 0,
+          quantity: 1,
+        },
+      ],
+    },
+  });
+  if (!createOrderResponse.ok()) {
+    throw new Error(`Unable to create OMS delete order: ${createOrderResponse.status()} ${await createOrderResponse.text()}`);
+  }
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Admin Console' }).click();
+  await expect(page.locator('#admin-sidebar')).toBeVisible();
+  const omsNav = page.locator('#nav-oms');
+  await omsNav.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.getElementById('nav-oms')?.click());
+  await expect(page.locator('#oms-view')).toBeVisible();
+
+  const refreshButton = page.getByRole('button', { name: /Refresh|Reload/i });
+  if (await refreshButton.count()) {
+    await refreshButton.first().click();
+  }
+
+  const searchInput = page.locator('#oms-search-input');
+  await searchInput.fill(orderId);
+  const orderRow = page.locator('tr').filter({ hasText: orderId }).first();
+  await expect(orderRow).toBeVisible({ timeout: 20000 });
+  await orderRow.click();
+
+  const detailPanel = page.locator('#oms-order-detail');
+  await expect(detailPanel.getByText(orderId)).toBeVisible();
+
+  page.on('dialog', async (dialog) => {
+    await dialog.accept();
+  });
+
+  const deleteResponse = page.waitForResponse((response) => response.url().includes(`/api/orders/${orderId}`) && response.status() === 204);
+  await detailPanel.locator('#oms-action-delete').click();
+  await deleteResponse;
+  await expect(page.locator('tr').filter({ hasText: orderId })).toHaveCount(0);
+
+  await expectInventoryStock(page, product.name, originalStock);
+
+  await page.getByRole('button', { name: 'Activity Log' }).click();
+  await expect(page.getByRole('heading', { name: 'Activity Log' }).first()).toBeVisible();
+  await page.locator('input[placeholder="Search"]').first().fill(orderId);
+  await expect(page.locator('p').filter({ hasText: 'Deleted order' }).first()).toBeVisible();
+  await expect(page.getByText(orderId).first()).toBeVisible();
+});
+
+

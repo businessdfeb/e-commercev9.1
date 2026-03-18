@@ -8,6 +8,7 @@ import { CartItem, Product } from './types';
 import { useLanguage } from './i18n/LanguageContext';
 import { useProducts } from './components/ProductContext';
 import { canAccessAdminConsole, clearStoredAuthUser, isAdmin, persistAuthUser } from './utils/auth';
+import { getCurrentUserProfile, invalidateCurrentUserProfile } from './utils/sessionUser';
 
 export default function App() {
   const [mode, setMode] = useState<'storefront' | 'admin'>('storefront');
@@ -17,26 +18,19 @@ export default function App() {
   const { refreshProducts } = useProducts();
 
   const refreshUserProfile = async () => {
-    const token = localStorage.getItem('prostore_token');
-    if (!token) {
+    if (!localStorage.getItem('prostore_token')) {
       setUser(null);
       clearStoredAuthUser();
       return null;
     }
 
-    const res = await fetch('/api/me', {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-    if (!res.ok) {
+    const nextUser = await getCurrentUserProfile();
+    if (!nextUser) {
       throw new Error('Failed to fetch user');
     }
-
-    const data = await res.json();
-    setUser(data.user);
-    persistAuthUser(data.user);
-    return data.user;
+    setUser(nextUser);
+    persistAuthUser(nextUser);
+    return nextUser;
   };
 
   useEffect(() => {
@@ -52,16 +46,19 @@ export default function App() {
   }, []);
 
   const handleLogin = (userData: any) => {
+    invalidateCurrentUserProfile();
     setUser(userData);
     persistAuthUser(userData);
   };
 
   const handleUserChange = (userData: any) => {
+    invalidateCurrentUserProfile();
     setUser(userData);
     persistAuthUser(userData);
   };
 
   const handleLogout = () => {
+    invalidateCurrentUserProfile();
     setUser(null);
     localStorage.removeItem('prostore_token');
     clearStoredAuthUser();
@@ -246,14 +243,14 @@ export default function App() {
                   <button onClick={() => setMode('storefront')} className="text-indigo-600 hover:underline">{t('goBackStorefront')}</button>
                 </div>
               ) : (
-                <Auth onLogin={handleLogin} />
+                <Auth onLogin={handleLogin} defaultRole="admin" />
               )}
             </div>
           )
         ) : (
           <Storefront 
             user={user} 
-            onLogin={() => setMode('admin')} 
+            onLogin={handleLogin} 
             onUserChange={handleUserChange}
             cart={cart}
             addToCart={addToCart}

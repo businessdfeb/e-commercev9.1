@@ -14,15 +14,18 @@ const SLIDES_IMPORT_FIXTURE = path.resolve(currentDir, '../../test-fixtures/slid
 const NEWS_IMPORT_FIXTURE = path.resolve(currentDir, '../../test-fixtures/news-import-smoke.json');
 
 async function resetClientState(page: Page) {
-  await page.addInitScript(() => {
+  await page.goto('/');
+  await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();
   });
 }
 
 async function openAdminAuth(page: Page) {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Admin Console' }).click();
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const adminConsoleButton = page.getByRole('button', { name: 'Admin Console' });
+  await expect(adminConsoleButton).toBeVisible();
+  await adminConsoleButton.click();
   await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
 }
 
@@ -35,6 +38,12 @@ async function loginFromAdminAuth(page: Page, email: string, password: string) {
 async function loginAsAdmin(page: Page) {
   await openAdminAuth(page);
   await loginFromAdminAuth(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await expect(page.getByRole('heading', { name: 'Dashboard' }).first()).toBeVisible();
+}
+
+async function loginAsStaff(page: Page) {
+  await openAdminAuth(page);
+  await loginFromAdminAuth(page, STAFF_EMAIL, STAFF_PASSWORD);
   await expect(page.getByRole('heading', { name: 'Dashboard' }).first()).toBeVisible();
 }
 
@@ -107,6 +116,176 @@ test('guest can complete checkout with coupon and track the order', async ({ pag
   await expect(page.getByText(orderId)).toBeVisible();
 });
 
+test('guest sees a validation error for an invalid coupon code', async ({ page }) => {
+  await page.goto('/');
+
+  const productsResponse = await page.request.get('/api/products');
+  const productsPayload = await productsResponse.json();
+  const productList = Array.isArray(productsPayload)
+    ? productsPayload
+    : (productsPayload?.results || []);
+  const selectedProduct = productList.find((item: any) => (!item.variants || item.variants.length === 0) && (item.stock ?? 0) > 0)
+    || productList.find((item: any) => (item.stock ?? 0) > 0);
+  if (!selectedProduct) {
+    throw new Error('No in-stock product available for invalid coupon smoke test.');
+  }
+  const productName = selectedProduct.name || selectedProduct.sku || selectedProduct.id;
+
+  await expect(page.getByRole('heading', { name: productName }).first()).toBeVisible();
+  await page.getByRole('heading', { name: productName }).first().click();
+
+  const addToCartButton = page.getByRole('button', { name: 'เพิ่มลงตะกร้า' });
+  if (await addToCartButton.isDisabled()) {
+    const enabledVariant = page.getByText('Select Variant:').locator('..').locator('button:not([disabled])').first();
+    if (await enabledVariant.count()) {
+      await enabledVariant.click();
+    }
+  }
+  await expect(addToCartButton).toBeEnabled();
+  await addToCartButton.click();
+  await page.getByRole('button', { name: /checkout|sign in to checkout/i }).click();
+
+  await expect(page.getByRole('heading', { name: 'Guest Checkout' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Enter code' }).fill('NOPE');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText(/Invalid or expired coupon/i)).toBeVisible();
+  await expect(page.getByText(/Coupon applied:/i)).toHaveCount(0);
+});
+
+test('guest sees clear errors when tracking an unknown or unauthorized order', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /track/i }).click();
+  await expect(page.getByRole('heading', { name: 'ติดตามสถานะคำสั่งซื้อ' })).toBeVisible();
+
+  await page.getByRole('textbox', { name: 'หมายเลขคำสั่งซื้อ (เช่น ORD-001)' }).fill('ORD-NOT-FOUND');
+  await page.getByRole('button', { name: 'ติดตาม' }).click();
+  await expect(page.getByText('ไม่พบคำสั่งซื้อนี้ กรุณาตรวจสอบหมายเลขแล้วลองใหม่อีกครั้ง')).toBeVisible();
+
+  const adminLoginResponse = await page.request.post('/api/login', {
+    data: {
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
+    },
+  });
+  const adminLoginPayload = await adminLoginResponse.json();
+  if (!adminLoginResponse.ok || !adminLoginPayload?.token) {
+    throw new Error('Unable to log in as admin for tracking access smoke test.');
+  }
+
+  const trackingProductsResponse = await page.request.get('/api/products');
+  const trackingProductsPayload = await trackingProductsResponse.json();
+  const trackingProductList = Array.isArray(trackingProductsPayload)
+    ? trackingProductsPayload
+    : (trackingProductsPayload?.results || []);
+  const trackingProduct = trackingProductList.find((item: any) => (item.stock ?? 0) > 0);
+  if (!trackingProduct) {
+    throw new Error('No in-stock product available for tracking access smoke test.');
+  }
+
+  const orderResponse = await page.request.post('/api/orders', {
+    headers: {
+      Authorization: `Bearer ${adminLoginPayload.token}`,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      customer_id: adminLoginPayload.user?.id,
+      customer_name: adminLoginPayload.user?.name || 'Tracking Smoke',
+      items: [
+        {
+          id: trackingProduct.id,
+          name: trackingProduct.name,
+          price: trackingProduct.price || 0,
+          cost_price: trackingProduct.cost_price || 0,
+          quantity: 1,
+        },
+      ],
+      status: 'Pending',
+      paymentMethod: 'Cash',
+      shippingAddress: '123 Smoke Street',
+      billingAddress: '123 Smoke Street',
+      deliveryMethod: 'pickup',
+      phone: '02055550000',
+      email: `tracking-smoke-${Date.now()}@test.com`,
+    },
+  });
+  expect(orderResponse.ok()).toBeTruthy();
+  const createdOrder = await orderResponse.json();
+
+  await page.getByRole('textbox', { name: 'หมายเลขคำสั่งซื้อ (เช่น ORD-001)' }).fill(createdOrder.id);
+  await page.getByRole('textbox', { name: 'ใส่ access code หากติดตามจากอุปกรณ์อื่น' }).fill('WRONG-CODE');
+  await page.getByRole('button', { name: 'ติดตาม' }).click();
+  await expect(page.getByText('ໃສ່ tracking access code ໃຫ້ຖືກ ຫຼືໃຊ້ browser ເດີມທີ່ເຄີຍສັ່ງຊື້')).toBeVisible();
+});
+
+test('checkout shows a friendly stock error when inventory changes before payment', async ({ page }) => {
+  const uniqueSuffix = Date.now().toString().slice(-6);
+  const adminLoginResponse = await page.request.post('/api/login', {
+    data: {
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
+    },
+  });
+  const adminLoginPayload = await adminLoginResponse.json();
+  if (!adminLoginResponse.ok || !adminLoginPayload?.token) {
+    throw new Error('Unable to log in as admin for stock error smoke test.');
+  }
+
+  const createProductResponse = await page.request.post('/api/products', {
+    headers: {
+      Authorization: `Bearer ${adminLoginPayload.token}`,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      id: `PROD-STOCK-${uniqueSuffix}`,
+      name: `Playwright Stock Edge ${uniqueSuffix}`,
+      price: 1999,
+      cost_price: 900,
+      stock: 1,
+      category: 'Electronics',
+      barcode: `PW-STOCK-${uniqueSuffix}`,
+      sku: `STOCK-${uniqueSuffix}`,
+      featured: 0,
+    },
+  });
+  if (!createProductResponse.ok()) {
+    throw new Error(`Unable to create stock smoke product: ${createProductResponse.status()} ${await createProductResponse.text()}`);
+  }
+  const createdProduct = await createProductResponse.json();
+  const productName = createdProduct.name;
+
+  await page.goto('/' );
+  await expect(page.getByRole('heading', { name: productName }).first()).toBeVisible();
+  await page.getByRole('heading', { name: productName }).first().click();
+  await page.getByRole('button', { name: 'เพิ่มลงตะกร้า' }).click();
+  await page.getByRole('button', { name: /checkout|sign in to checkout/i }).click();
+
+  await expect(page.getByRole('heading', { name: 'Guest Checkout' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Enter your full name' }).fill('Playwright Stock');
+  await page.getByRole('textbox', { name: '020 xxxx xxxx' }).fill('02055550111');
+  await page.getByRole('textbox', { name: 'email@example.com (Optional)' }).fill(`pw-stock-${uniqueSuffix}@test.com`);
+  await page.getByRole('button', { name: /store pickup/i }).click();
+
+  const stockPatchResponse = await page.request.patch(`/api/products/${createdProduct.id}`, {
+    headers: {
+      Authorization: `Bearer ${adminLoginPayload.token}`,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      stock: 0,
+    },
+  });
+  expect(stockPatchResponse.ok()).toBeTruthy();
+
+  await page.getByRole('button', { name: 'ยืนยันการชำระเงิน' }).click();
+  await expect(page.getByText(/Insufficient stock for product/i)).toBeVisible();
+
+  const cleanupResponse = await page.request.delete(`/api/products/${createdProduct.id}`, {
+    headers: {
+      Authorization: `Bearer ${adminLoginPayload.token}`,
+    },
+  });
+  expect(cleanupResponse.status()).toBe(204);
+});
 test('admin can create activity and see it in Activity Log', async ({ page }) => {
   await loginAsAdmin(page);
 
@@ -469,4 +648,43 @@ test('staff can access console but cannot read admin-only activity logs', async 
   await expect(page.getByText('Activity logs are only available to admin accounts.')).toBeVisible();
   expect(forbiddenAuditResponses).toHaveLength(0);
 });
+
+test('staff cannot call admin-only coupon write APIs directly', async ({ page }) => {
+  const loginResponse = await page.request.post('/api/login', {
+    data: {
+      email: STAFF_EMAIL,
+      password: STAFF_PASSWORD,
+    },
+  });
+  const loginPayload = await loginResponse.json();
+  if (!loginResponse.ok || !loginPayload?.token) {
+    throw new Error('Unable to log in as staff for admin API smoke test.');
+  }
+
+  const createCouponResponse = await page.request.post('/api/coupons', {
+    headers: {
+      Authorization: `Bearer ${loginPayload.token}`,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      code: `STAFF${Date.now().toString().slice(-6)}`,
+      type: 'percentage',
+      value: 10,
+      min_spend: 0,
+      is_active: true,
+    },
+  });
+
+  expect(createCouponResponse.status()).toBe(403);
+  const payload = await createCouponResponse.json();
+  expect(JSON.stringify(payload)).toMatch(/permission|perform this action/i);
+
+  await loginAsStaff(page);
+  await expect(page.getByRole('heading', { name: 'Dashboard' }).first()).toBeVisible();
+});
+
+
+
+
+
 

@@ -20,6 +20,7 @@ import { CheckoutView } from './storefront/CheckoutView';
 import { OrganizationSchema } from './SEO';
 import { useSettings } from './SettingsContext';
 import { getCheckoutCtaLabel, isGuestCheckoutBlocked } from '../utils/checkoutSettings';
+import { invalidateCurrentUserProfile } from '../utils/sessionUser';
 
 type ViewState = 'home' | 'pdp' | 'checkout' | 'account' | 'order-success' | 'track-order';
 
@@ -49,6 +50,7 @@ export default function Storefront({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [postAuthView, setPostAuthView] = useState<ViewState | null>(null);
   const [recentlyViewed, setRecentlyViewed] = useState<Product[]>([]);
   const { settings } = useSettings();
 
@@ -101,6 +103,7 @@ export default function Storefront({
         throw new Error('Failed to save wishlist');
       }
       const payload = await res.json();
+      invalidateCurrentUserProfile();
       onUserChange?.(payload.user);
     } catch (err) {
       console.error('Error saving wishlist:', err);
@@ -130,6 +133,7 @@ export default function Storefront({
 
   const goToCheckout = () => {
     if (isGuestCheckoutBlocked(user, settings)) {
+      setPostAuthView('checkout');
       setIsAuthOpen(true);
       setIsCartOpen(false);
       return;
@@ -142,6 +146,7 @@ export default function Storefront({
 
   const goToAccount = () => {
     if (!user) {
+      setPostAuthView('account');
       setIsAuthOpen(true);
     } else {
       setView('account');
@@ -152,6 +157,11 @@ export default function Storefront({
   const handleLoginSuccess = (userData: any) => {
     if (onLogin) onLogin(userData);
     setIsAuthOpen(false);
+    if (postAuthView) {
+      setView(postAuthView);
+      setPostAuthView(null);
+      window.scrollTo(0, 0);
+    }
   };
 
   // Cart Logic Wrapper
@@ -300,7 +310,10 @@ export default function Storefront({
               className="relative w-full max-w-md"
             >
               <button
-                onClick={() => setIsAuthOpen(false)}
+                onClick={() => {
+                  setIsAuthOpen(false);
+                  setPostAuthView(null);
+                }}
                 className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 z-10"
               >
                 <X className="w-6 h-6" />

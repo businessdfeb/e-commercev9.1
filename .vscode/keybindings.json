@@ -1,0 +1,8 @@
+[
+    {
+        "key": "numpad2",
+        "command": "type",
+        "args": { "text": "\n" },
+        "when": "editorTextFocus"
+    }
+]

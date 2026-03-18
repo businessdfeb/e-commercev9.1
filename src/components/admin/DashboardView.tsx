@@ -10,6 +10,7 @@ import { useCustomers } from '../../components/CustomerContext';
 import { useProducts } from '../../components/ProductContext';
 import { getStoredAuthUser, isAdmin } from '../../utils/auth';
 import { setAdminNavigationContext } from '../../utils/adminNavigation';
+import { fetchJsonWithCache } from '../../utils/apiCache';
 import {
   AUDIT_ACTION_LABELS,
   AUDIT_SCOPE_LABELS,
@@ -52,6 +53,7 @@ const AUDIT_SORT_OPTIONS: Array<{ value: AuditSortOrder, label: string }> = [
 
 const AUDIT_LOADING_ROW_COUNT = 5;
 const AUDIT_PAGE_SIZE_OPTIONS = [5, 25, 50, 100];
+const AUDIT_CACHE_TTL_MS = 750;
 
 function ActivityLogPanel({ fullPage = false, onNavigate }: { fullPage?: boolean, onNavigate?: (tab: string) => void }) {
   const { t } = useLanguage();
@@ -120,22 +122,22 @@ function ActivityLogPanel({ fullPage = false, onNavigate }: { fullPage?: boolean
         params.set('page', String(activityPage));
         params.set('page_size', String(activityPageSize));
         const query = params.toString();
-        const res = await fetch(`/api/audit-logs${query ? `?${query}` : ''}`, {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
-        });
-
-        if (res.status === 401 || res.status === 403) {
+        const payload = await fetchJsonWithCache<any>(
+          `/api/audit-logs${query ? `?${query}` : ''}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
+          },
+          AUDIT_CACHE_TTL_MS,
+        );
+        if (payload && typeof payload === 'object' && 'detail' in payload && !('results' in payload)) {
           setAuditLogs([]);
+          setActivityTotal(0);
+          setActivityHasNext(false);
+          setActivityHasPrevious(false);
           return;
         }
-
-        if (!res.ok) {
-          throw new Error('Failed to load audit logs');
-        }
-
-        const payload = await res.json();
         const rows = Array.isArray(payload) ? payload : payload?.results || [];
         setAuditLogs(rows);
         setActivityTotal(typeof payload?.count === 'number' ? payload.count : rows.length);

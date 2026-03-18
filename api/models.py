@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+import datetime
 import uuid
 
 
@@ -30,8 +31,12 @@ class User(AbstractUser):
     name = models.CharField(max_length=100, null=True, blank=True)
 
     def save(self, *args, **kwargs):
-        if not self.id:
+        # When updating an existing user, Django may call save(update_fields=[...]).
+        # In that case, we must not change the primary key on the in-memory instance,
+        # since the update query will still filter by the old pk.
+        if self._state.adding and not self.id:
             self.id = generate_prefixed_id('USR-')
+
         if self.is_superuser and not self.role:
             self.role = self.ROLE_ADMIN
         if self.role in {self.ROLE_STAFF, self.ROLE_ADMIN}:
@@ -156,6 +161,22 @@ class Order(models.Model):
     tracking_access_token = models.CharField(max_length=64, unique=True, db_index=True, null=True, blank=True)
 
     def save(self, *args, **kwargs):
+        # Ensure we never store a date-only string in a DateTimeField.
+        # sqlite's django_datetime_trunc implementation expects a full datetime.
+        if isinstance(self.date, str):
+            # Parse date or datetime string; fall back to string as-is if parsing fails.
+            from django.utils.dateparse import parse_datetime, parse_date
+
+            dt = parse_datetime(self.date)
+            if dt is None:
+                d = parse_date(self.date)
+                if d is not None:
+                    dt = datetime.datetime.combine(d, datetime.time.min)
+            if dt is not None:
+                self.date = dt
+        elif isinstance(self.date, datetime.date) and not isinstance(self.date, datetime.datetime):
+            self.date = datetime.datetime.combine(self.date, datetime.time.min)
+
         if not self.id:
             self.id = generate_prefixed_id('ORD-')
         if not self.tracking_access_token:

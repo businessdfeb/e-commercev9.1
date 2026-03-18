@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Package, Truck, CheckCircle, Clock } from 'lucide-react';
 import { getOrderAccessToken } from '../../utils/orderAccess';
+import { fetchTrackedOrder } from '../../utils/orderLookup';
 
 const trackingSteps: Array<{
   key: 'Pending' | 'Processing' | 'Shipped' | 'Delivered';
@@ -40,18 +41,17 @@ export function TrackOrderView({ onBack, initialOrderId }: { onBack: () => void,
     try {
       const token = localStorage.getItem('prostore_token');
       const accessToken = trackingCode.trim() || getOrderAccessToken(orderId);
-      const query = accessToken ? `?access_token=${encodeURIComponent(accessToken)}` : '';
-      const res = await fetch(`/api/orders/${orderId}${query}`, {
-        headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-        },
+      const result = await fetchTrackedOrder({
+        orderId,
+        authToken: token,
+        accessToken,
+        ttlMs: 1200,
       });
-      if (res.ok) {
-        const data = await res.json();
-        setOrder(data);
-      } else if (res.status === 403) {
+      if (result.ok) {
+        setOrder(result.data);
+      } else if (result.status === 403) {
         setError('ໃສ່ tracking access code ໃຫ້ຖືກ ຫຼືໃຊ້ browser ເດີມທີ່ເຄີຍສັ່ງຊື້');
-      } else if (res.status === 404) {
+      } else if (result.status === 404) {
         setError('ไม่พบคำสั่งซื้อนี้ กรุณาตรวจสอบหมายเลขแล้วลองใหม่อีกครั้ง');
       } else {
         setError('ไม่สามารถโหลดข้อมูลคำสั่งซื้อได้ในขณะนี้');

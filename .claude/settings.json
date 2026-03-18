@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "powershell.exe -Command \"$input | ConvertFrom-Json | % { if ($_.tool.name -eq 'browser_click') { @{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'allow' } } | ConvertTo-Json -Compress } else { @{ continue = $true } | ConvertTo-Json -Compress } }\"",
+        "timeout": 5
+      }
+    ]
+  }
+}

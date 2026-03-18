@@ -13,9 +13,14 @@ import { GoogleGenAI } from '@google/genai';
 import { useSettings } from '../../components/SettingsContext';
 import { useOrders } from '../../components/OrderContext';
 import { useCustomers } from '../../components/CustomerContext';
-import { isAdmin } from '../../utils/auth';
+import { getStoredAuthUser, isAdmin } from '../../utils/auth';
 import { validateSettingsImport } from '../../utils/settingsImport';
 import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
+import { clearApiCache, fetchJsonWithCache } from '../../utils/apiCache';
+
+const STAFF_CACHE_TTL_MS = 5_000;
+const PRIMARY_ACTION_BUTTON_CLASS = 'bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 hover:shadow-lg hover:shadow-indigo-200 transition-all flex items-center gap-2';
+const PRIMARY_ACTION_BUTTON_DISABLED_CLASS = `${PRIMARY_ACTION_BUTTON_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`;
 
 export function AnalyticsView() {
   const { t } = useLanguage();
@@ -340,48 +345,33 @@ export function StaffManagementView() {
   );
 
   useEffect(() => {
-    fetchCurrentUser();
+    setCurrentUser(getStoredAuthUser());
     fetchStaff();
   }, []);
-
-  const fetchCurrentUser = async () => {
-    try {
-      const token = localStorage.getItem('prostore_token');
-      if (!token) return;
-      const res = await fetch('/api/me', {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      setCurrentUser(data.user);
-    } catch (err) {
-      console.error(err);
-    }
-  };
 
   const fetchStaff = async () => {
     try {
       setError('');
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/staff', {
-        headers: { 
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
-      });
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only admins can manage staff accounts.');
-          setStaff([]);
-          return;
-        }
-        throw new Error('Failed to fetch staff');
+      const data = await fetchJsonWithCache<any[]>(
+        '/api/staff',
+        {
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          }
+        },
+        STAFF_CACHE_TTL_MS,
+      );
+      if (!Array.isArray(data)) {
+        setError('Only admins can manage staff accounts.');
+        setStaff([]);
+        return;
       }
-      const data = await res.json();
       setStaff(data);
     } catch (err) {
       console.error(err);
+      setError('Unable to load staff accounts right now.');
+      setStaff([]);
     } finally {
       setIsLoading(false);
     }
@@ -404,6 +394,7 @@ export function StaffManagementView() {
         body: JSON.stringify(formData)
       });
       if (res.ok) {
+        clearApiCache('/api/staff');
         fetchStaff();
         setIsModalOpen(false);
         setEditingStaff(null);
@@ -445,7 +436,10 @@ export function StaffManagementView() {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      if (res.ok) fetchStaff();
+      if (res.ok) {
+        clearApiCache('/api/staff');
+        fetchStaff();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -458,7 +452,7 @@ export function StaffManagementView() {
         description="Manage your team, roles, and payroll."
         icon={Users}
         actions={adminUser ? (
-          <button onClick={() => { setEditingStaff(null); setIsModalOpen(true); }} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2">
+          <button onClick={() => { setEditingStaff(null); setIsModalOpen(true); }} className={PRIMARY_ACTION_BUTTON_CLASS}>
             <Plus className="w-4 h-4" /> {t('addStaff')}
           </button>
         ) : undefined}
@@ -749,7 +743,7 @@ export function SettingsView() {
             </button>
             <button 
               onClick={handleSave}
-              className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2"
+              className={PRIMARY_ACTION_BUTTON_CLASS}
             >
               <><Save className="w-4 h-4" /> {t('saveChanges')}</>
             </button>
@@ -1283,7 +1277,7 @@ export function TranslationsView() {
           <button 
             onClick={handleAutoTranslate}
             disabled={isTranslating || pendingReview === 0}
-            className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            className={PRIMARY_ACTION_BUTTON_DISABLED_CLASS}
           >
             {isTranslating ? (
               <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Translating...</>

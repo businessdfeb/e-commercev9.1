@@ -18,7 +18,7 @@ import json
 from api.models import (
     User, Product, ProductVariant, Order, OrderItem,
     Shift, Coupon, FlashSale, Category, StaffDetail, DeliveryZone, Setting, AuditLog,
-    KnowledgeBase, UserAddress
+    KnowledgeBase, UserAddress, SerialNumber
 )
 
 
@@ -189,6 +189,520 @@ class OrderCreationTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.points, 150)
 
+    def test_guest_cannot_redeem_points(self):
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'guest',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+                'pointsToRedeem': 50,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Only signed-in customers can redeem points.', response.json().get('pointsToRedeem', []))
+
+    def test_points_redemption_cannot_exceed_payable_total(self):
+        self.user.points = 5000
+        self.user.save(update_fields=['points'])
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+                'pointsToRedeem': 5000,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Redeemed points cannot exceed the payable total.', response.json().get('pointsToRedeem', []))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.points, 5000)
+
+    def test_points_redemption_rejects_non_numeric_values(self):
+        self.user.points = 500
+        self.user.save(update_fields=['points'])
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+                'pointsToRedeem': 'abc',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Points redeemed must be a whole number.', response.json().get('pointsToRedeem', []))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.points, 500)
+
+    def test_points_redemption_rejects_fractional_values(self):
+        self.user.points = 500
+        self.user.save(update_fields=['points'])
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+                'pointsToRedeem': 12.5,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Points redeemed must be a whole number.', response.json().get('pointsToRedeem', []))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.points, 500)
+
+    def test_customer_cannot_place_order_for_another_customer(self):
+        other_user = User.objects.create_user(
+            id='user-002',
+            username='other@test.com',
+            email='other@test.com',
+            password='pass1234',
+            name='Other User',
+            role='customer'
+        )
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': other_user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_guest_cannot_set_registered_customer_id(self):
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Guest checkout cannot set a registered customer id.', response.json().get('customer_id', []))
+
+    def test_order_rejects_unknown_shift_id(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'shift_id': 'shift-missing',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Shift shift-missing does not exist.', response.json().get('shift_id', []))
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_requires_serial_product_rejects_missing_serial_numbers(self):
+        serial_product = Product.objects.create(
+            id='prod-serial-001',
+            name='Serial Product',
+            price=2000,
+            cost_price=1000,
+            stock=2,
+            category='Electronics',
+            requires_serial=True,
+        )
+        SerialNumber.objects.create(number='SER-001', product=serial_product, status='Available')
+        SerialNumber.objects.create(number='SER-002', product=serial_product, status='Available')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': serial_product.id,
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Serial numbers are required for product Serial Product.', response.json().get('items', []))
+        serial_product.refresh_from_db()
+        self.assertEqual(serial_product.stock, 2)
+
+    def test_requires_serial_product_rejects_unavailable_serial_number(self):
+        serial_product = Product.objects.create(
+            id='prod-serial-002',
+            name='Unavailable Serial Product',
+            price=2000,
+            cost_price=1000,
+            stock=2,
+            category='Electronics',
+            requires_serial=True,
+        )
+        sold_serial = SerialNumber.objects.create(number='SER-SOLD-001', product=serial_product, status='Sold')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': serial_product.id,
+                    'quantity': 1,
+                    'serialNumbers': [sold_serial.number]
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(f'Serial number {sold_serial.number} is unavailable.', response.json().get('items', []))
+        serial_product.refresh_from_db()
+        self.assertEqual(serial_product.stock, 2)
+
+    def test_requires_serial_product_assigns_serials_and_marks_them_sold(self):
+        serial_product = Product.objects.create(
+            id='prod-serial-003',
+            name='Assigned Serial Product',
+            price=2500,
+            cost_price=1200,
+            stock=3,
+            category='Electronics',
+            requires_serial=True,
+        )
+        serial_one = SerialNumber.objects.create(number='SER-ASSIGN-001', product=serial_product, status='Available')
+        serial_two = SerialNumber.objects.create(number='SER-ASSIGN-002', product=serial_product, status='Available')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': serial_product.id,
+                    'quantity': 2,
+                    'serialNumbers': [serial_one.number, serial_two.number]
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+
+        order = Order.objects.get(id=response.json()['id'])
+        order_item = order.items.get(product=serial_product)
+        serial_one.refresh_from_db()
+        serial_two.refresh_from_db()
+        serial_product.refresh_from_db()
+
+        self.assertEqual(serial_one.status, 'Sold')
+        self.assertEqual(serial_two.status, 'Sold')
+        self.assertEqual(serial_one.order_item_id, order_item.id)
+        self.assertEqual(serial_two.order_item_id, order_item.id)
+        self.assertEqual(serial_product.stock, 1)
+
+    def test_order_rejects_non_numeric_quantity(self):
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'guest',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 'abc'
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Invalid quantity for product prod-001.', response.json().get('items', []))
+
+    def test_order_rejects_non_positive_quantity(self):
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'guest',
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 0
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Quantity must be positive for product prod-001.', response.json().get('items', []))
+
+    def test_valid_coupon_increments_usage_count(self):
+        coupon = Coupon.objects.create(
+            id='coupon-order-001',
+            code='ORDER10',
+            type='percentage',
+            value=10,
+            min_spend=0,
+            usage_count=0,
+            is_active=True,
+            expiry_date=timezone.now() + timedelta(days=30)
+        )
+
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'guest',
+                'deliveryMethod': 'pickup',
+                'couponCode': coupon.code,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        coupon.refresh_from_db()
+        self.assertEqual(coupon.usage_count, 1)
+
+    def test_admin_deleting_non_cancelled_order_restores_stock_and_serials(self):
+        serial_product = Product.objects.create(
+            id='prod-serial-delete-001',
+            name='Delete Serial Product',
+            price=2000,
+            cost_price=1000,
+            stock=1,
+            category='Electronics',
+            requires_serial=True,
+        )
+        serial_variant = ProductVariant.objects.create(
+            id='var-serial-delete-001',
+            product=serial_product,
+            name='Color',
+            value='Black',
+            price_modifier=0,
+            stock=1,
+        )
+        serial = SerialNumber.objects.create(
+            number='SER-DELETE-001',
+            product=serial_product,
+            variant=serial_variant,
+            status='Available',
+        )
+
+        self.client.force_authenticate(user=self.user)
+        create_response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': serial_product.id,
+                    'quantity': 1,
+                    'variantId': serial_variant.id,
+                    'serialNumbers': [serial.number],
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        order_id = create_response.json()['id']
+
+        admin_user = User.objects.create_user(
+            id='admin-delete-001',
+            username='admin-delete@test.com',
+            email='admin-delete@test.com',
+            password='pass1234',
+            role=User.ROLE_ADMIN,
+        )
+        self.client.force_authenticate(user=admin_user)
+        delete_response = self.client.delete(f'/api/orders/{order_id}')
+        self.assertEqual(delete_response.status_code, 204)
+
+        serial_product.refresh_from_db()
+        serial_variant.refresh_from_db()
+        serial.refresh_from_db()
+        self.assertEqual(serial_product.stock, 1)
+        self.assertEqual(serial_variant.stock, 1)
+        self.assertEqual(serial.status, 'Available')
+        self.assertIsNone(serial.order_item_id)
+        latest_log = AuditLog.objects.latest('timestamp')
+        self.assertEqual(latest_log.action, 'orders.deleted')
+        self.assertIn(order_id, latest_log.details)
+        self.assertIn('Deleted order', latest_log.details)
+
+    def test_admin_deleting_cancelled_order_does_not_restore_stock(self):
+        self.client.force_authenticate(user=self.user)
+        create_response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'items': [{
+                    'id': self.product.id,
+                    'quantity': 2,
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        order = Order.objects.get(id=create_response.json()['id'])
+        order.status = 'Cancelled'
+        order.save(update_fields=['status'])
+
+        admin_user = User.objects.create_user(
+            id='admin-delete-002',
+            username='admin-delete-2@test.com',
+            email='admin-delete-2@test.com',
+            password='pass1234',
+            role=User.ROLE_ADMIN,
+        )
+        self.client.force_authenticate(user=admin_user)
+        delete_response = self.client.delete(f'/api/orders/{order.id}')
+        self.assertEqual(delete_response.status_code, 204)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 8)
+
+    def test_admin_deleting_non_cancelled_order_restores_points_and_coupon_usage(self):
+        coupon = Coupon.objects.create(
+            id='coupon-delete-restore-001',
+            code='DELRESTORE',
+            type='fixed',
+            value=50,
+            min_spend=0,
+            usage_count=0,
+            is_active=True,
+            expiry_date=timezone.now() + timedelta(days=30)
+        )
+        self.user.points = 500
+        self.user.save(update_fields=['points'])
+
+        self.client.force_authenticate(user=self.user)
+        create_response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'couponCode': coupon.code,
+                'pointsToRedeem': 120,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        order_id = create_response.json()['id']
+
+        coupon.refresh_from_db()
+        self.user.refresh_from_db()
+        self.assertEqual(coupon.usage_count, 1)
+        self.assertEqual(self.user.points, 380)
+
+        admin_user = User.objects.create_user(
+            id='admin-delete-003',
+            username='admin-delete-3@test.com',
+            email='admin-delete-3@test.com',
+            password='pass1234',
+            role=User.ROLE_ADMIN,
+        )
+        self.client.force_authenticate(user=admin_user)
+        delete_response = self.client.delete(f'/api/orders/{order_id}')
+        self.assertEqual(delete_response.status_code, 204)
+
+        coupon.refresh_from_db()
+        self.user.refresh_from_db()
+        self.assertEqual(coupon.usage_count, 0)
+        self.assertEqual(self.user.points, 500)
+
+    def test_admin_deleting_cancelled_order_does_not_restore_points_or_coupon_usage(self):
+        coupon = Coupon.objects.create(
+            id='coupon-delete-cancelled-001',
+            code='DELCANCELLED',
+            type='fixed',
+            value=50,
+            min_spend=0,
+            usage_count=0,
+            is_active=True,
+            expiry_date=timezone.now() + timedelta(days=30)
+        )
+        self.user.points = 500
+        self.user.save(update_fields=['points'])
+
+        self.client.force_authenticate(user=self.user)
+        create_response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': self.user.id,
+                'deliveryMethod': 'pickup',
+                'couponCode': coupon.code,
+                'pointsToRedeem': 120,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 1
+                }],
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        order = Order.objects.get(id=create_response.json()['id'])
+        order.status = 'Cancelled'
+        order.save(update_fields=['status'])
+
+        admin_user = User.objects.create_user(
+            id='admin-delete-004',
+            username='admin-delete-4@test.com',
+            email='admin-delete-4@test.com',
+            password='pass1234',
+            role=User.ROLE_ADMIN,
+        )
+        self.client.force_authenticate(user=admin_user)
+        delete_response = self.client.delete(f'/api/orders/{order.id}')
+        self.assertEqual(delete_response.status_code, 204)
+
+        coupon.refresh_from_db()
+        self.user.refresh_from_db()
+        self.assertEqual(coupon.usage_count, 1)
+        self.assertEqual(self.user.points, 380)
+
     def test_invalid_coupon_is_rejected_during_order_creation(self):
         response = self.client.post(
             '/api/orders',
@@ -297,6 +811,15 @@ class CouponValidationTests(TestCase):
         data = {'code': 'DOESNOTEXIST', 'cartTotal': 1000}
         response = self.client.post(url, data, format='json')
         self.assertEqual(response.status_code, 400)
+
+    def test_non_numeric_cart_total_is_rejected(self):
+        url = reverse('validate_coupon')
+        data = {'code': 'SAVE10', 'cartTotal': 'abc'}
+        response = self.client.post(url, data, format='json')
+        self.assertEqual(response.status_code, 400)
+        result = response.json()
+        self.assertFalse(result['valid'])
+        self.assertIn('Cart total must be a number', result['message'])
 
 
 class ShiftManagementTests(TestCase):
@@ -565,6 +1088,143 @@ class RegistrationAndRoleTests(TestCase):
         self.assertTrue(payload['addresses'][0]['isDefaultShipping'])
         self.assertFalse(payload['addresses'][0]['isDefaultBilling'])
 
+    def test_me_patch_rejects_invalid_wishlist_shape(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'wishlist': 'prod-001',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Wishlist must be an array of product ids.', response.json().get('wishlist', []))
+
+    def test_me_patch_rejects_non_string_wishlist_entries(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'wishlist': ['prod-001', 123],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Wishlist must be an array of product ids.', response.json().get('wishlist', []))
+
+    def test_me_patch_rejects_non_array_addresses(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'addresses': {'address': '123 Bad Payload'},
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Addresses must be an array.', response.json().get('addresses', []))
+
+    def test_me_patch_rejects_non_object_address_entry(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'addresses': ['bad-entry'],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Each address must be an object.', response.json().get('addresses', []))
+
+    def test_me_patch_rejects_address_without_address_line(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'addresses': [
+                    {
+                        'city': 'Vientiane',
+                        'state': 'Chanthabuly',
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Each address must include an address line.', response.json().get('addresses', []))
+
+    def test_me_patch_normalizes_multiple_default_addresses(self):
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'addresses': [
+                    {
+                        'address': '123 First St',
+                        'city': 'Vientiane',
+                        'state': 'Sisattanak',
+                        'isDefaultShipping': True,
+                        'isDefaultBilling': True,
+                    },
+                    {
+                        'address': '456 Second St',
+                        'city': 'Vientiane',
+                        'state': 'Chanthabuly',
+                        'isDefaultShipping': True,
+                        'isDefaultBilling': True,
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()['user']['addresses']
+        shipping_defaults = [address for address in payload if address['isDefaultShipping']]
+        billing_defaults = [address for address in payload if address['isDefaultBilling']]
+        self.assertEqual(len(shipping_defaults), 1)
+        self.assertEqual(len(billing_defaults), 1)
+        self.assertEqual(shipping_defaults[0]['address'], billing_defaults[0]['address'])
+        self.assertIn(shipping_defaults[0]['address'], ['123 First St', '456 Second St'])
+    def test_me_patch_deletes_addresses_omitted_from_payload(self):
+        UserAddress.objects.create(
+            id='addr-retain-001',
+            user=self.customer_user,
+            address='111 Retain Rd',
+            city='Vientiane',
+            district='Sisattanak',
+            is_default_shipping=True,
+        )
+        removable = UserAddress.objects.create(
+            id='addr-remove-001',
+            user=self.customer_user,
+            address='222 Remove Rd',
+            city='Vientiane',
+            district='Xaysetha',
+            is_default_billing=True,
+        )
+        retained = self.customer_user.addresses.get(id='addr-retain-001')
+
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.patch(
+            '/api/me',
+            {
+                'addresses': [
+                    {
+                        'id': retained.id,
+                        'address': '111 Retain Rd Updated',
+                        'city': 'Vientiane',
+                        'state': 'Sisattanak',
+                        'isDefaultShipping': True,
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(UserAddress.objects.filter(id=removable.id).exists())
+        retained.refresh_from_db()
+        self.assertEqual(retained.address, '111 Retain Rd Updated')
+
     def test_non_admin_cannot_create_staff_record(self):
         self.client.force_authenticate(user=self.customer_user)
         response = self.client.post(
@@ -732,6 +1392,217 @@ class PermissionHardeningTests(TestCase):
         response = self.client.get(f'/api/orders/{self.order.id}')
         self.assertEqual(response.status_code, 403)
         self.assertIn('tracking access token', response.json()['detail'].lower())
+
+    def test_staff_can_update_order_status_and_tracking_number_only(self):
+        self.client.force_authenticate(user=self.staff_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {
+                'status': 'Shipped',
+                'trackingNumber': 'TRACK-12345',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, 'Shipped')
+        self.assertEqual(self.order.trackingNumber, 'TRACK-12345')
+        latest_log = AuditLog.objects.latest('timestamp')
+        self.assertEqual(latest_log.action, 'orders.updated')
+        self.assertIn(self.order.id, latest_log.details)
+        self.assertIn('status: Pending -> Shipped', latest_log.details)
+        self.assertIn('trackingNumber: None -> TRACK-12345', latest_log.details)
+
+    def test_order_patch_rejects_invalid_status(self):
+        self.client.force_authenticate(user=self.staff_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {
+                'status': 'Refunded',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Invalid order status.', response.json().get('status', []))
+
+    def test_order_patch_rejects_immutable_fields(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {
+                'total': 1,
+                'discount': 999,
+                'points_redeemed': 500,
+                'customer_name': 'Tampered Name',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Only status and trackingNumber can be updated for orders.', response.json().get('detail', []))
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total, 1234)
+        self.assertEqual(self.order.customer_name, 'Perm Customer')
+        self.assertEqual(self.order.discount, 0)
+        self.assertEqual(self.order.points_redeemed, 0)
+
+    def test_order_patch_rejects_mixed_mutable_and_immutable_fields(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {
+                'status': 'Shipped',
+                'total': 1,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            'Only status and trackingNumber can be updated for orders. Unexpected fields: total.',
+            response.json().get('detail', []),
+        )
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, 'Pending')
+        self.assertEqual(self.order.total, 1234)
+
+    def test_cancelling_order_restores_stock_points_and_coupon_usage(self):
+        coupon = Coupon.objects.create(
+            id='coupon-cancel-restore-001',
+            code='CANCELRESTORE',
+            type='fixed',
+            value=50,
+            min_spend=0,
+            usage_count=0,
+            is_active=True,
+            expiry_date=timezone.now() + timedelta(days=30)
+        )
+        self.customer_user.points = 500
+        self.customer_user.save(update_fields=['points'])
+        product = Product.objects.create(
+            id='perm-product-cancel-001',
+            name='Cancelable Product',
+            price=500,
+            stock=5,
+            category='Electronics',
+        )
+        OrderItem.objects.create(
+            order=self.order,
+            product=product,
+            name='Cancelable Product',
+            price=500,
+            quantity=2,
+        )
+        product.stock = 3
+        product.save(update_fields=['stock'])
+        self.order.customer = self.customer_user
+        self.order.discount = 50
+        self.order.points_redeemed = 120
+        self.order.couponCode = coupon.code
+        self.order.save(update_fields=['customer', 'discount', 'points_redeemed', 'couponCode'])
+        coupon.usage_count = 1
+        coupon.save(update_fields=['usage_count'])
+        self.customer_user.points = 380
+        self.customer_user.save(update_fields=['points'])
+
+        self.client.force_authenticate(user=self.staff_user)
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {
+                'status': 'Cancelled',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+
+        self.order.refresh_from_db()
+        product.refresh_from_db()
+        coupon.refresh_from_db()
+        self.customer_user.refresh_from_db()
+        self.assertEqual(self.order.status, 'Cancelled')
+        self.assertEqual(product.stock, 5)
+        self.assertEqual(coupon.usage_count, 0)
+        self.assertEqual(self.customer_user.points, 500)
+        latest_log = AuditLog.objects.latest('timestamp')
+        self.assertEqual(latest_log.action, 'orders.updated')
+        self.assertIn(self.order.id, latest_log.details)
+        self.assertIn('status: Pending -> Cancelled', latest_log.details)
+
+    def test_cancelling_order_twice_does_not_restore_twice(self):
+        self.order.customer = self.customer_user
+        self.order.points_redeemed = 100
+        self.order.save(update_fields=['customer', 'points_redeemed'])
+        self.customer_user.points = 200
+        self.customer_user.save(update_fields=['points'])
+        product = Product.objects.create(
+            id='perm-product-cancel-002',
+            name='Cancelable Product Twice',
+            price=300,
+            stock=1,
+            category='Electronics',
+        )
+        OrderItem.objects.create(
+            order=self.order,
+            product=product,
+            name='Cancelable Product Twice',
+            price=300,
+            quantity=1,
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+        first_response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {'status': 'Cancelled'},
+            format='json',
+        )
+        self.assertEqual(first_response.status_code, 200)
+        second_response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {'status': 'Cancelled'},
+            format='json',
+        )
+        self.assertEqual(second_response.status_code, 200)
+
+        self.order.refresh_from_db()
+        product.refresh_from_db()
+        self.customer_user.refresh_from_db()
+        self.assertEqual(self.order.status, 'Cancelled')
+        self.assertEqual(product.stock, 2)
+        self.assertEqual(self.customer_user.points, 300)
+
+    def test_order_patch_rejects_transition_from_cancelled_to_processing(self):
+        self.order.status = 'Cancelled'
+        self.order.save(update_fields=['status'])
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {'status': 'Processing'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            'Cannot change order status from Cancelled to Processing.',
+            response.json().get('status', []),
+        )
+
+    def test_order_patch_rejects_transition_from_delivered_to_pending(self):
+        self.order.status = 'Delivered'
+        self.order.save(update_fields=['status'])
+        self.client.force_authenticate(user=self.staff_user)
+
+        response = self.client.patch(
+            f'/api/orders/{self.order.id}',
+            {'status': 'Pending'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            'Cannot change order status from Delivered to Pending.',
+            response.json().get('status', []),
+        )
 
     def test_public_order_retrieve_with_valid_tracking_token_returns_limited_payload(self):
         product = Product.objects.create(
@@ -1358,3 +2229,9 @@ class PermissionHardeningTests(TestCase):
         content = response.content.decode('utf-8')
         self.assertIn('timestamp,action,details,userName,ip_address', content)
         self.assertIn('coupons.created', content)
+
+
+
+
+
+

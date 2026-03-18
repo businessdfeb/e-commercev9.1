@@ -12,15 +12,37 @@ import { ViewHeader, KpiCard, StatusBadge, ProgressBar } from './AdminShared';
 import { useProducts } from '../ProductContext';
 import { useOrders } from '../OrderContext';
 
+type CreateOrderItemDraft = {
+  productId: string;
+  quantity: number;
+};
+
 export function OMSView() {
   const { t } = useLanguage();
   const { products, updateProduct, refreshProducts } = useProducts();
-  const { orders, updateOrder, deleteOrder: contextDeleteOrder } = useOrders();
+  const { orders, addOrder, refreshOrders, updateOrder, deleteOrder: contextDeleteOrder } = useOrders();
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<Order['status'] | 'All'>('All');
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm'>('80mm');
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreatingOrder, setIsCreatingOrder] = useState(false);
+  const [createOrderError, setCreateOrderError] = useState('');
+  const [createOrderForm, setCreateOrderForm] = useState({
+    customerName: '',
+    email: '',
+    phone: '',
+    paymentMethod: 'COD',
+    deliveryMethod: 'pickup' as 'pickup' | 'shipping',
+    shippingAddress: '',
+    note: '',
+  });
+  const [createOrderDraftItem, setCreateOrderDraftItem] = useState<CreateOrderItemDraft>({
+    productId: '',
+    quantity: 1,
+  });
+  const [createOrderItems, setCreateOrderItems] = useState<CreateOrderItemDraft[]>([]);
   const receiptRef = useRef<HTMLDivElement>(null);
 
   const getCustomerLabel = (order: Order) => String(order.customer_name || order.customer || 'Guest');
@@ -92,6 +114,8 @@ export function OMSView() {
   const handleBulkStatusUpdate = async (status: Order['status']) => {
     if (selectedOrderIds.length === 0) return;
     if (confirm(`Update ${selectedOrderIds.length} orders to ${status}?`)) {
+      const shouldRefreshProducts = status === 'Cancelled'
+        && selectedOrderIds.some(id => orders.find(o => o.id === id)?.status !== 'Cancelled');
       for (const id of selectedOrderIds) {
         const order = orders.find(o => o.id === id);
         if (order) {
@@ -99,7 +123,9 @@ export function OMSView() {
         }
       }
       setSelectedOrderIds([]);
-      refreshProducts();
+      if (shouldRefreshProducts) {
+        void refreshProducts();
+      }
       alert('Bulk update successful');
     }
   };
@@ -109,16 +135,21 @@ export function OMSView() {
     if (order) {
       await updateOrder({ ...order, status });
       if (selectedOrder?.id === id) setSelectedOrder({ ...order, status });
-      refreshProducts();
+      if (status === 'Cancelled' && order.status !== 'Cancelled') {
+        void refreshProducts();
+      }
     }
   };
 
   const handleDeleteOrder = async (id: string) => {
     if (!confirm('Are you sure you want to delete this order? Stock will be restored if order is not cancelled.')) return;
-    
+
+    const deletedOrder = orders.find(o => o.id === id);
     await contextDeleteOrder(id);
     if (selectedOrder?.id === id) setSelectedOrder(null);
-    refreshProducts();
+    if (deletedOrder?.status !== 'Cancelled') {
+      void refreshProducts();
+    }
     alert('Order deleted successfully');
   };
 
@@ -151,6 +182,172 @@ export function OMSView() {
     document.body.removeChild(link);
   };
 
+  const selectedProductForCreate = products.find((product) => product.id === createOrderDraftItem.productId);
+  const createOrderDetailedItems = createOrderItems.map((item) => {
+    const product = products.find((entry) => entry.id === item.productId);
+    const unitPrice = product?.flashSalePrice || product?.price || 0;
+    return {
+      draft: item,
+      product,
+      unitPrice,
+      lineTotal: unitPrice * item.quantity,
+    };
+  });
+  const createOrderSubtotal = createOrderDetailedItems.reduce((sum, item) => sum + item.lineTotal, 0);
+
+  const openCreateOrderModal = () => {
+    setCreateOrderError('');
+    setCreateOrderForm({
+      customerName: '',
+      email: '',
+      phone: '',
+      paymentMethod: 'COD',
+      deliveryMethod: 'pickup',
+      shippingAddress: '',
+      note: '',
+    });
+    setCreateOrderDraftItem({
+      productId: products[0]?.id || '',
+      quantity: 1,
+    });
+    setCreateOrderItems([]);
+    setIsCreateModalOpen(true);
+  };
+
+  const handleAddCreateOrderItem = () => {
+    setCreateOrderError('');
+
+    if (!selectedProductForCreate) {
+      setCreateOrderError('Please select a product.');
+      return;
+    }
+
+    if (createOrderDraftItem.quantity < 1) {
+      setCreateOrderError('Quantity must be at least 1.');
+      return;
+    }
+
+    const existingQuantity = createOrderItems
+      .filter((item) => item.productId === createOrderDraftItem.productId)
+      .reduce((sum, item) => sum + item.quantity, 0);
+    const requestedQuantity = existingQuantity + createOrderDraftItem.quantity;
+
+    if ((selectedProductForCreate.stock || 0) < requestedQuantity) {
+      setCreateOrderError('Not enough stock for this product.');
+      return;
+    }
+
+    setCreateOrderItems((prev) => {
+      const existingItem = prev.find((item) => item.productId === createOrderDraftItem.productId);
+      if (!existingItem) {
+        return [...prev, createOrderDraftItem];
+      }
+
+      return prev.map((item) => (
+        item.productId === createOrderDraftItem.productId
+          ? { ...item, quantity: item.quantity + createOrderDraftItem.quantity }
+          : item
+      ));
+    });
+    setCreateOrderDraftItem({
+      productId: products[0]?.id || '',
+      quantity: 1,
+    });
+  };
+
+  const handleRemoveCreateOrderItem = (productId: string) => {
+    setCreateOrderItems((prev) => prev.filter((item) => item.productId !== productId));
+  };
+
+  const handleCreateOrder = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setCreateOrderError('');
+
+    if (createOrderForm.deliveryMethod === 'shipping' && !createOrderForm.shippingAddress.trim()) {
+      setCreateOrderError('Shipping address is required for delivery orders.');
+      return;
+    }
+
+    if (createOrderItems.length === 0) {
+      setCreateOrderError('Add at least one item to the order.');
+      return;
+    }
+
+    const invalidItem = createOrderDetailedItems.find((item) => !item.product);
+    if (invalidItem) {
+      setCreateOrderError('One or more selected products are no longer available.');
+      return;
+    }
+
+    const outOfStockItem = createOrderDetailedItems.find((item) => (item.product?.stock || 0) < item.draft.quantity);
+    if (outOfStockItem) {
+      setCreateOrderError(`Not enough stock for ${outOfStockItem.product?.name || 'a selected product'}.`);
+      return;
+    }
+
+    const total = createOrderSubtotal;
+
+    setIsCreatingOrder(true);
+    try {
+      const createdOrderId = await addOrder({
+        customer_id: 'guest',
+        customer_name: createOrderForm.customerName.trim() || 'Guest',
+        email: createOrderForm.email.trim(),
+        phone: createOrderForm.phone.trim(),
+        items: createOrderDetailedItems.map((item) => ({
+          id: item.product!.id,
+          name: item.product!.name,
+          price: item.unitPrice,
+          quantity: item.draft.quantity,
+          category: item.product!.category,
+        })),
+        paymentMethod: createOrderForm.paymentMethod,
+        deliveryMethod: createOrderForm.deliveryMethod,
+        shippingAddress: createOrderForm.deliveryMethod === 'pickup'
+          ? 'Store Pickup'
+          : createOrderForm.shippingAddress.trim(),
+        note: createOrderForm.note.trim(),
+        total,
+      });
+
+      const createdOrder: Order = {
+        id: createdOrderId || `TEMP-${Date.now()}`,
+        customer: 'guest',
+        customer_name: createOrderForm.customerName.trim() || 'Guest',
+        date: new Date().toISOString(),
+        total,
+        status: 'Pending',
+        items: createOrderDetailedItems.map((item) => ({
+          id: item.product!.id,
+          product: item.product!.id,
+          productId: item.product!.id,
+          name: item.product!.name,
+          image: item.product!.image,
+          category: item.product!.category,
+          price: item.unitPrice,
+          quantity: item.draft.quantity,
+        })),
+        paymentMethod: createOrderForm.paymentMethod,
+        shippingAddress: createOrderForm.deliveryMethod === 'pickup'
+          ? 'Store Pickup'
+          : createOrderForm.shippingAddress.trim(),
+        deliveryMethod: createOrderForm.deliveryMethod,
+        phone: createOrderForm.phone.trim(),
+        email: createOrderForm.email.trim(),
+        note: createOrderForm.note.trim(),
+      };
+
+      setSelectedOrder(createdOrder);
+      setSearchQuery('');
+      setIsCreateModalOpen(false);
+      await refreshOrders();
+    } catch (error: any) {
+      setCreateOrderError(error?.message || 'Failed to create order.');
+    } finally {
+      setIsCreatingOrder(false);
+    }
+  };
+
   return (
     <div id="oms-view" className="space-y-6 animate-in fade-in duration-300">
       <ViewHeader 
@@ -158,7 +355,7 @@ export function OMSView() {
         description={t('omsDesc')}
         icon={ShoppingBag}
         actions={
-          <button id="oms-create-order-btn" className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 hover:shadow-lg hover:shadow-indigo-200 transition-all flex items-center gap-2">
+          <button id="oms-create-order-btn" onClick={openCreateOrderModal} className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 hover:shadow-lg hover:shadow-indigo-200 transition-all flex items-center gap-2">
             <Plus className="w-4 h-4" /> {t('createOrder')}
           </button>
         }
@@ -593,6 +790,208 @@ export function OMSView() {
           </div>
         </div>
       </div>
+
+      {isCreateModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-6">
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">Create Order</h3>
+                <p className="text-sm text-slate-500">Create a manual order from the admin console.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCreateModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium text-slate-500 hover:bg-slate-100"
+              >
+                {t('cancel')}
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateOrder} className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('customer')}</label>
+                  <input
+                    type="text"
+                    value={createOrderForm.customerName}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, customerName: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                    placeholder="Guest customer"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('email')}</label>
+                  <input
+                    type="email"
+                    value={createOrderForm.email}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, email: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                    placeholder="customer@example.com"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('phone')}</label>
+                  <input
+                    type="text"
+                    value={createOrderForm.phone}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, phone: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                    placeholder="020..."
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('payment')}</label>
+                  <select
+                    value={createOrderForm.paymentMethod}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, paymentMethod: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="COD">COD</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Card">Card</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">Item Product</label>
+                  <select
+                    value={createOrderDraftItem.productId}
+                    onChange={(e) => setCreateOrderDraftItem((prev) => ({ ...prev, productId: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="" disabled>Select a product</option>
+                    {products.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.name} ({product.stock || 0} in stock)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('qty')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={createOrderDraftItem.quantity}
+                    onChange={(e) => setCreateOrderDraftItem((prev) => ({ ...prev, quantity: Number(e.target.value) || 1 }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('deliveryMethod')}</label>
+                  <select
+                    value={createOrderForm.deliveryMethod}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, deliveryMethod: e.target.value as 'pickup' | 'shipping' }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="pickup">Store Pickup</option>
+                    <option value="shipping">Standard Shipping</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('total')}</label>
+                  <div className="w-full p-2 border border-slate-100 bg-slate-50 rounded-lg text-sm font-mono text-slate-700">
+                    ฿{createOrderSubtotal.toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">Order Items</h4>
+                    <p className="text-xs text-slate-500">Add one or more products before creating the order.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddCreateOrderItem}
+                    disabled={products.length === 0}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    Add Item
+                  </button>
+                </div>
+
+                {createOrderItems.length > 0 ? (
+                  <div className="space-y-2">
+                    {createOrderDetailedItems.map((item) => (
+                      <div key={item.draft.productId} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">{item.product?.name || item.draft.productId}</div>
+                          <div className="text-xs text-slate-500">
+                            Qty {item.draft.quantity} x ฿{item.unitPrice.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className="text-sm font-mono font-bold text-slate-700">฿{item.lineTotal.toLocaleString()}</div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCreateOrderItem(item.draft.productId)}
+                            className="p-2 rounded-lg text-rose-600 hover:bg-rose-50"
+                            title="Remove item"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-500">
+                    No items added yet.
+                  </div>
+                )}
+              </div>
+
+              {createOrderForm.deliveryMethod === 'shipping' && (
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">{t('shippingAddress')}</label>
+                  <textarea
+                    value={createOrderForm.shippingAddress}
+                    onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, shippingAddress: e.target.value }))}
+                    className="w-full p-2 border border-slate-200 rounded-lg text-sm h-24"
+                    placeholder="Enter shipping address"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-1">{t('note')}</label>
+                <textarea
+                  value={createOrderForm.note}
+                  onChange={(e) => setCreateOrderForm((prev) => ({ ...prev, note: e.target.value }))}
+                  className="w-full p-2 border border-slate-200 rounded-lg text-sm h-24"
+                  placeholder="Optional note"
+                />
+              </div>
+
+              {createOrderError && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  {createOrderError}
+                </div>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(false)}
+                  className="flex-1 py-2 border border-slate-200 rounded-lg text-sm font-bold text-slate-600 hover:bg-slate-50 transition-all"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingOrder || products.length === 0}
+                  className="flex-1 py-2 bg-indigo-600 text-white rounded-lg text-sm font-bold hover:bg-indigo-700 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isCreatingOrder ? 'Creating...' : 'Create Order'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

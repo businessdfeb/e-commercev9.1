@@ -2,6 +2,9 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Product, Category, Batch, RawMaterial } from '../types';
 import { mockProducts } from '../mockData';
 import { canAccessAdminConsole, getStoredAuthUser } from '../utils/auth';
+import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
+
+const CATALOG_CACHE_TTL_MS = 10_000;
 
 export interface FlashSale {
   id: string;
@@ -85,6 +88,16 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
     is_active: 'status' in sale ? sale.status === 'Active' : true,
   });
 
+  const clearCatalogCache = () => {
+    clearApiCache('/api/products');
+    clearApiCache('/api/categories');
+    clearApiCache('/api/flash-sales');
+  };
+
+  const clearProductAuditCache = () => {
+    clearApiCache('/api/audit-logs');
+  };
+
   const fetchProtectedList = async <T,>(
     url: string,
     onSuccess: (data: T[]) => void,
@@ -96,20 +109,9 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     const token = localStorage.getItem('prostore_token');
-    const res = await fetch(url, {
+    const data = await fetchJsonWithCache<any>(url, {
       headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) }
     });
-
-    if (res.status === 401 || res.status === 403) {
-      onSuccess([]);
-      return;
-    }
-
-    if (!res.ok) {
-      throw new Error(`Failed to fetch ${url}`);
-    }
-
-    const data = await res.json();
     const rows = normalizeListPayload<T>(data);
     if (rows.length > 0 || Array.isArray(data) || (data && typeof data === 'object' && 'results' in data)) {
       onSuccess(rows);
@@ -123,15 +125,11 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       setProductsError('');
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/products', {
+      const data = await fetchJsonWithCache<any>('/api/products', {
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
-      });
-      if (!res.ok) {
-        throw new Error('Failed to fetch products');
-      }
-      const data = await res.json();
+      }, CATALOG_CACHE_TTL_MS);
       const rows = normalizeListPayload<Product>(data);
       if (rows.length > 0 || Array.isArray(data) || (data && typeof data === 'object' && 'results' in data)) {
         setProducts(rows);
@@ -176,16 +174,14 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Fetch categories from API
     const token = localStorage.getItem('prostore_token');
-    fetch('/api/categories', {
+    fetchJsonWithCache<any>('/api/categories', {
       headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) }
-    })
-      .then(res => res.ok ? res.json() : [])
+    }, CATALOG_CACHE_TTL_MS)
       .then(data => { setCategories(normalizeListPayload<Category>(data)); })
       .catch(err => console.error('Error fetching categories:', err));
 
     // Fetch Flash Sales
-    fetch('/api/flash-sales', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } })
-      .then(res => res.ok ? res.json() : [])
+    fetchJsonWithCache<any>('/api/flash-sales', { headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}) } }, CATALOG_CACHE_TTL_MS)
       .then(data => { setFlashSales(normalizeListPayload<any>(data).map(mapFlashSaleFromApi)); })
       .catch(err => console.error('Error fetching flash sales:', err));
 
@@ -235,6 +231,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok) {
         // Use server-returned data so the ID always matches the DB record
         const savedProduct = await res.json();
+        clearCatalogCache();
+        clearProductAuditCache();
         setProducts(prev => [...prev, savedProduct]);
       } else {
         console.error('Failed to add product:', await res.text());
@@ -256,6 +254,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         body: JSON.stringify(updatedProduct)
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
       }
     } catch (err) {
@@ -274,6 +274,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setProducts(prev => prev.filter(p => p.id !== id));
       }
     } catch (err) {
@@ -296,6 +298,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       if (res.ok) {
         const data = await res.json();
+        clearCatalogCache();
+        clearProductAuditCache();
         setCategories(prev => [...prev, { ...category, id: data.id }]);
       } else {
         const errorText = await res.text();
@@ -318,6 +322,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         body: JSON.stringify(updatedCategory)
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setCategories(prev => prev.map(c => c.id === updatedCategory.id ? updatedCategory : c));
       }
     } catch (err) {
@@ -335,6 +341,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setCategories(prev => prev.filter(c => c.id !== id));
       }
     } catch (err) {
@@ -357,6 +365,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok) {
         const data = await res.json();
         const saved = mapFlashSaleFromApi({ ...sale, id: data.id, product: sale.product_id, is_active: true });
+        clearCatalogCache();
+        clearProductAuditCache();
         setFlashSales(prev => [...prev, saved]);
       } else {
         const errorText = await res.text();
@@ -379,6 +389,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         body: JSON.stringify(mapFlashSaleToApi(updatedSale))
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setFlashSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));
       }
     } catch (err) {
@@ -396,6 +408,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (res.ok) {
+        clearCatalogCache();
+        clearProductAuditCache();
         setFlashSales(prev => prev.filter(s => s.id !== id));
       }
     } catch (err) {
@@ -436,9 +450,12 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/batches');
+        clearProductAuditCache();
         const data = await res.json();
         setBatches(prev => [...prev, { ...batch, id: data.id }]);
         // Refresh products to update stock
+        clearApiCache('/api/products');
         fetchData();
       } else {
         const errorText = await res.text();
@@ -465,8 +482,11 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/batches');
+        clearProductAuditCache();
         setBatches(prev => prev.map(b => b.id === updatedBatch.id ? updatedBatch : b));
         // Refresh products to update stock
+        clearApiCache('/api/products');
         fetchData();
       }
     } catch (err) {
@@ -484,8 +504,11 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/batches');
+        clearProductAuditCache();
         setBatches(prev => prev.filter(b => b.id !== id));
         // Refresh products to update stock
+        clearApiCache('/api/products');
         fetchData();
       }
     } catch (err) {
@@ -511,6 +534,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/raw-materials');
+        clearProductAuditCache();
         const data = await res.json();
         setRawMaterials(prev => [...prev, { ...material, id: data.id }]);
       } else {
@@ -539,6 +564,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/raw-materials');
+        clearProductAuditCache();
         setRawMaterials(prev => prev.map(r => r.id === updatedMaterial.id ? updatedMaterial : r));
       }
     } catch (err) {
@@ -556,6 +583,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (res.ok) {
+        clearApiCache('/api/inventory/raw-materials');
+        clearProductAuditCache();
         setRawMaterials(prev => prev.filter(r => r.id !== id));
       }
     } catch (err) {
@@ -564,6 +593,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const refreshProducts = async () => {
+    clearApiCache('/api/products');
     await fetchData();
   };
 

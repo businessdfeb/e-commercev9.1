@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Order } from '../types';
+import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
+import { canAccessAdminConsole, getStoredAuthUser } from '../utils/auth';
 
 interface OrderContextType {
   orders: Order[];
@@ -13,6 +15,10 @@ const OrderContext = createContext<OrderContextType | undefined>(undefined);
 
 export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [orders, setOrders] = useState<Order[]>([]);
+
+  const clearOrderAuditCache = () => {
+    clearApiCache('/api/audit-logs');
+  };
 
   const normalizeOrdersPayload = (payload: unknown): Order[] => {
     if (Array.isArray(payload)) {
@@ -33,57 +39,19 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const fetchOrders = async () => {
     const token = localStorage.getItem('prostore_token');
-    if (!token) {
+    const storedUser = getStoredAuthUser();
+    if (!token || !canAccessAdminConsole(storedUser)) {
       setOrders([]);
       return;
     }
 
-    // Quick check if user is admin before fetching all orders
-    /* 
     try {
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      if (payload.role !== 'admin') {
-        console.log('OrderContext: User is not admin, skipping all-orders fetch');
-        setOrders([]); // Or some other logic for customers
-        return;
-      }
-    } catch (e) {
-      // If token is invalid, let the API handle it or just fallback
-    }
-    */
-
-    try {
-      const res = await fetch('/api/orders', {
+      const data = await fetchJsonWithCache<any>('/api/orders', {
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
-      
-      const contentType = res.headers.get("content-type");
-      if (contentType && contentType.includes("application/json")) {
-        const data = await res.json();
-        const normalizedOrders = normalizeOrdersPayload(data);
-        if (res.ok) {
-          setOrders(normalizedOrders);
-        } else if (res.status === 403) {
-          console.warn('OrderContext: Access denied to orders API');
-          setOrders([]);
-        } else {
-          console.warn('Failed to fetch orders:', data);
-          setOrders([]);
-        }
-      } else {
-        // Handle non-JSON responses (like HTML error pages from proxy)
-        if (res.status === 403) {
-          // Silently handle 403 HTML from proxy
-          console.warn('OrderContext: Received 403 Forbidden (HTML) from server/proxy');
-          setOrders([]);
-        } else {
-          const text = await res.text();
-          console.error('Expected JSON but received:', text.substring(0, 100));
-          setOrders([]);
-        }
-      }
+      setOrders(normalizeOrdersPayload(data));
     } catch (err) {
       console.error('Error fetching orders:', err);
       setOrders([]);
@@ -118,15 +86,14 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       
       if (res.ok) {
         const data = await res.json();
-        // Fetch orders again to get the full object with all fields from DB
-        const refreshRes = await fetch('/api/orders', {
-          headers: {
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-          }
-        });
-        const contentType = refreshRes.headers.get("content-type");
-        if (contentType && contentType.includes("application/json")) {
-          const refreshData = await refreshRes.json();
+        clearApiCache('/api/orders');
+        if (canAccessAdminConsole(getStoredAuthUser())) {
+          // Fetch orders again to get the full object with all fields from DB
+          const refreshData = await fetchJsonWithCache<any>('/api/orders', {
+            headers: {
+              ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            }
+          });
           setOrders(normalizeOrdersPayload(refreshData));
         }
         return data.id;
@@ -162,6 +129,8 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         })
       });
       if (res.ok) {
+        clearApiCache('/api/orders');
+        clearOrderAuditCache();
         setOrders(prev => prev.map(o => o.id === updatedOrder.id ? updatedOrder : o));
       }
     } catch (err) {
@@ -179,6 +148,8 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       });
       if (res.ok) {
+        clearApiCache('/api/orders');
+        clearOrderAuditCache();
         setOrders(prev => prev.filter(o => o.id !== id));
       }
     } catch (err) {

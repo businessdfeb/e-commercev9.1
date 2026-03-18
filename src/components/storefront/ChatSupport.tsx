@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { User, X, MessageCircle, Send } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { GoogleGenAI } from '@google/genai';
+import { fetchJsonWithCache } from '../../utils/apiCache';
 
 export function ChatSupport() {
   const [isOpen, setIsOpen] = useState(false);
@@ -18,15 +19,11 @@ export function ChatSupport() {
       try {
         setKbUnavailable(false);
         const token = localStorage.getItem('prostore_token');
-        const res = await fetch('/api/knowledge-base', {
+        const data = await fetchJsonWithCache<any>('/api/knowledge-base', {
           headers: {
             ...(token ? { 'Authorization': `Bearer ${token}` } : {})
           }
         });
-        if (!res.ok) {
-          throw new Error('Failed to fetch knowledge base');
-        }
-        const data = await res.json();
         const entries = Array.isArray(data) ? data : data?.results || [];
         const context = entries
           .map((entry: any) => {

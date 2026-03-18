@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Package, Heart, MapPin, Gift, Truck, CheckCircle2, Plus } from 'lucide-react';
 import { Address, Order, UserProfile } from '../../types';
 import { useProducts } from '../ProductContext';
+import { fetchJsonWithCache } from '../../utils/apiCache';
+import { invalidateCurrentUserProfile } from '../../utils/sessionUser';
 
 const emptyAddressForm = {
   id: '',
@@ -48,24 +50,20 @@ export function AccountView({ user, onUserChange }: { user: UserProfile & any, o
   const [addressForm, setAddressForm] = useState(emptyAddressForm);
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       fetchOrders();
     }
-  }, [user]);
+  }, [user?.id]);
 
   const fetchOrders = async () => {
     try {
       setOrdersError('');
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/orders?scope=mine', {
+      const payload = await fetchJsonWithCache<any>('/api/orders?scope=mine', {
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       });
-      if (!res.ok) {
-        throw new Error('Failed to fetch orders');
-      }
-      const payload = await res.json();
       const rows = Array.isArray(payload) ? payload : payload?.results;
       setOrders(Array.isArray(rows) ? rows : []);
     } catch (error) {
@@ -101,6 +99,7 @@ export function AccountView({ user, onUserChange }: { user: UserProfile & any, o
       throw new Error('Failed to update profile');
     }
     const responsePayload = await res.json();
+    invalidateCurrentUserProfile();
     onUserChange?.(responsePayload.user);
     setProfileError('');
     return responsePayload.user;

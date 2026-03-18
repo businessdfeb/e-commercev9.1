@@ -6,7 +6,7 @@ import { Customer, Coupon } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { ViewHeader, KpiCard, StatusBadge } from './AdminShared';
 import { useCustomers } from '../CustomerContext';
-import { isAdmin } from '../../utils/auth';
+import { getStoredAuthUser, isAdmin } from '../../utils/auth';
 import { consumeAdminNavigationContext } from '../../utils/adminNavigation';
 
 export function CRMView() {
@@ -379,7 +379,7 @@ export function KnowledgeBaseView() {
   const { t } = useLanguage();
   const [navigationContext] = useState(() => consumeAdminNavigationContext('knowledge-base'));
   const { knowledgeBase, addKnowledgeBaseEntry, updateKnowledgeBaseEntry, deleteKnowledgeBaseEntry, knowledgeBaseError } = useCustomers();
-  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [currentUser] = useState<any>(() => getStoredAuthUser());
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<any | null>(null);
   const [newEntry, setNewEntry] = useState({ title: '', content: '', category: 'FAQ' });
@@ -390,27 +390,6 @@ export function KnowledgeBaseView() {
     entry.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
     entry.category.toLowerCase().includes(searchQuery.toLowerCase())
   );
-
-  useEffect(() => {
-    const fetchCurrentUser = async () => {
-      try {
-        const token = localStorage.getItem('prostore_token');
-        if (!token) return;
-        const res = await fetch('/api/me', {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        setCurrentUser(data.user);
-      } catch (err) {
-        console.error(err);
-      }
-    };
-
-    fetchCurrentUser();
-  }, []);
 
   const openEditModal = (entry: any) => {
     setEditingEntry(entry);

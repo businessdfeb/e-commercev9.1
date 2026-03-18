@@ -21,6 +21,22 @@ export default function Auth({ onLogin, defaultRole = 'customer' }: AuthProps) {
     phone: ''
   });
 
+  const allowRegistration = defaultRole !== 'admin';
+
+  const toggleAuthMode = () => {
+    if (!allowRegistration) {
+      return;
+    }
+
+    setIsLogin((prev) => !prev);
+    setError('');
+    setFormData((prev) => ({
+      ...prev,
+      password: '',
+      ...(isLogin ? {} : { name: '', phone: '' }),
+    }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
@@ -77,15 +93,17 @@ export default function Auth({ onLogin, defaultRole = 'customer' }: AuthProps) {
           <h2 className="mt-6 text-3xl font-extrabold text-gray-900">
             {isLogin ? t('signInTitle') : t('createAccountTitle')}
           </h2>
-          <p className="mt-2 text-sm text-gray-600">
-            {t('or')}{' '}
-            <button 
-              onClick={() => { setIsLogin(!isLogin); setError(''); }}
-              className="font-medium text-indigo-600 hover:text-indigo-500 transition-colors"
-            >
-              {isLogin ? t('registerForFree') : t('signInExisting')}
-            </button>
-          </p>
+          {allowRegistration && (
+            <p className="mt-2 text-sm text-gray-600">
+              {t('or')}{' '}
+              <button 
+                onClick={toggleAuthMode}
+                className="font-medium text-indigo-600 hover:text-indigo-500 transition-colors"
+              >
+                {isLogin ? t('registerForFree') : t('signInExisting')}
+              </button>
+            </p>
+          )}
         </div>
 
         <form className="mt-8 space-y-6" onSubmit={handleSubmit}>

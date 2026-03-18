@@ -2,6 +2,10 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { useLanguage } from '../i18n/LanguageContext';
 
 import { Coupon } from '../types';
+import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
+
+const MARKETING_SETTINGS_CACHE_TTL_MS = 10_000;
+const COUPONS_CACHE_TTL_MS = 10_000;
 
 export interface Slide {
   id: number;
@@ -106,19 +110,19 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
     };
   };
 
-  const readSettingsRows = async () => {
-    const res = await fetch('/api/settings', {
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) {
-      throw new Error('Failed to fetch marketing settings');
-    }
+  const clearMarketingAuditCache = () => {
+    clearApiCache('/api/audit-logs');
+  };
 
-    const payload = await res.json();
+  const readSettingsRows = async () => {
+    const payload = await fetchJsonWithCache<any>('/api/settings', {
+      headers: getAuthHeaders()
+    }, MARKETING_SETTINGS_CACHE_TTL_MS);
     return Array.isArray(payload) ? payload : payload?.results || [];
   };
 
   const writeSetting = async (key: string, value: unknown) => {
+    clearApiCache('/api/settings');
     const payload = { value: JSON.stringify(value) };
     const updateRes = await fetch(`/api/settings/${key}`, {
       method: 'PUT',
@@ -127,6 +131,7 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
     });
 
     if (updateRes.ok) {
+      clearMarketingAuditCache();
       return;
     }
 
@@ -137,6 +142,7 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
         body: JSON.stringify({ key, ...payload })
       });
       if (createRes.ok) {
+        clearMarketingAuditCache();
         return;
       }
       if (createRes.status === 401 || createRes.status === 403) {
@@ -315,15 +321,9 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
     const fetchCoupons = async () => {
       try {
         setCouponsError('');
-        const res = await fetch('/api/coupons', {
+        const data = await fetchJsonWithCache<any>('/api/coupons', {
           headers: getAuthHeaders()
-        });
-
-        if (!res.ok) {
-          throw new Error('Failed to fetch coupons');
-        }
-
-        const data = await res.json();
+        }, COUPONS_CACHE_TTL_MS);
         const rows = Array.isArray(data) ? data : data?.results;
         if (Array.isArray(rows)) {
           setCoupons(rows.map(mapCouponFromApi));
@@ -356,6 +356,8 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const savedCoupon = await res.json();
+      clearApiCache('/api/coupons');
+      clearMarketingAuditCache();
       setCoupons(prev => [...prev, mapCouponFromApi(savedCoupon)]);
     } catch (err) {
       console.error('Error adding coupon:', err);
@@ -382,6 +384,8 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const savedCoupon = await res.json();
+      clearApiCache('/api/coupons');
+      clearMarketingAuditCache();
       setCoupons(prev => prev.map(c => c.id === updatedCoupon.id ? mapCouponFromApi(savedCoupon) : c));
     } catch (err) {
       console.error('Error updating coupon:', err);
@@ -406,6 +410,8 @@ export const MarketingProvider: React.FC<{ children: ReactNode }> = ({ children 
         throw new Error('Failed to delete coupon');
       }
 
+      clearApiCache('/api/coupons');
+      clearMarketingAuditCache();
       setCoupons(prev => prev.filter(c => c.id !== id));
     } catch (err) {
       console.error('Error deleting coupon:', err);
