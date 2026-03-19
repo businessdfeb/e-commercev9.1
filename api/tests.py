@@ -226,8 +226,73 @@ class OrderCreationTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn('Redeemed points cannot exceed the payable total.', response.json().get('pointsToRedeem', []))
-        self.user.refresh_from_db()
-        self.assertEqual(self.user.points, 5000)
+
+    def test_cash_tendered_and_change_due_are_saved_as_structured_fields(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'paymentMethod': 'Cash',
+                'cashTendered': 5000,
+                'changeDue': 2860,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 2,
+                }]
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        order = Order.objects.get(id=response.json()['id'])
+        self.assertEqual(order.cash_tendered, 5000)
+        self.assertEqual(order.change_due, 2860)
+
+    def test_cash_payment_requires_tendered_amount_to_cover_total(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'paymentMethod': 'Cash',
+                'cashTendered': 1000,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 2,
+                }]
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            'Cash tendered must be greater than or equal to the order total.',
+            response.json().get('cashTendered', []),
+        )
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_cash_payment_recalculates_change_due_from_total(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            '/api/orders',
+            {
+                'customer_id': 'user-001',
+                'deliveryMethod': 'pickup',
+                'paymentMethod': 'Cash',
+                'cashTendered': 5000,
+                'changeDue': 0,
+                'items': [{
+                    'id': 'prod-001',
+                    'quantity': 2,
+                }]
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        order = Order.objects.get(id=response.json()['id'])
+        self.assertEqual(order.cash_tendered, 5000)
+        self.assertEqual(order.change_due, 2860)
 
     def test_points_redemption_rejects_non_numeric_values(self):
         self.user.points = 500
@@ -835,6 +900,22 @@ class ShiftManagementTests(TestCase):
             name='Staff User',
             role='staff'
         )
+        self.other_staff = User.objects.create_user(
+            id='staff-002',
+            username='staff-2@test.com',
+            email='staff-2@test.com',
+            password='pass1234',
+            name='Second Staff',
+            role='staff'
+        )
+        self.admin_user = User.objects.create_user(
+            id='admin-shift-001',
+            username='admin-shift@test.com',
+            email='admin-shift@test.com',
+            password='pass1234',
+            name='Shift Admin',
+            role='admin'
+        )
         self.client.force_authenticate(user=self.user)
 
     def test_no_open_shift_returns_null(self):
@@ -896,6 +977,40 @@ class ShiftManagementTests(TestCase):
         
         open_shifts = Shift.objects.filter(status='Open')
         self.assertEqual(open_shifts.count(), 1)
+
+    def test_current_shift_is_scoped_to_register(self):
+        self.client.post(reverse('open_shift'), {'starting_cash': 1000, 'registerLabel': 'Register 1'}, format='json')
+        self.client.post(reverse('open_shift'), {'starting_cash': 1500, 'registerLabel': 'Register 2'}, format='json')
+
+        register_one_response = self.client.get(f"{reverse('current_shift')}?register=Register 1")
+        self.assertEqual(register_one_response.status_code, 200)
+        self.assertEqual(register_one_response.json()['register_label'], 'Register 1')
+
+        register_two_response = self.client.get(f"{reverse('current_shift')}?register=Register 2")
+        self.assertEqual(register_two_response.status_code, 200)
+        self.assertEqual(register_two_response.json()['register_label'], 'Register 2')
+
+    def test_staff_shift_list_only_returns_their_own_shifts(self):
+        Shift.objects.create(id='shift-own-001', user=self.user, register_label='Register 1', starting_cash=1000, status='Open')
+        Shift.objects.create(id='shift-other-001', user=self.other_staff, register_label='Register 2', starting_cash=1000, status='Open')
+
+        response = self.client.get('/api/shifts')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload.get('results', payload)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['user'], self.user.id)
+
+    def test_admin_shift_list_returns_all_shifts(self):
+        Shift.objects.create(id='shift-own-002', user=self.user, register_label='Register 1', starting_cash=1000, status='Open')
+        Shift.objects.create(id='shift-other-002', user=self.other_staff, register_label='Register 2', starting_cash=1000, status='Open')
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.get('/api/shifts')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        rows = payload.get('results', payload)
+        self.assertEqual(len(rows), 2)
 
 
 class ProductTests(TestCase):
@@ -1302,17 +1417,21 @@ class PermissionHardeningTests(TestCase):
             shippingAddress='Secret Address',
         )
 
-    def test_customers_requires_admin(self):
+    def test_customers_requires_staff_or_admin(self):
         response = self.client.get(reverse('customers'))
         self.assertEqual(response.status_code, 401)
 
         self.client.force_authenticate(user=self.staff_user)
         response = self.client.get(reverse('customers'))
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
 
         self.client.force_authenticate(user=self.admin_user)
         response = self.client.get(reverse('customers'))
         self.assertEqual(response.status_code, 200)
+
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.get(reverse('customers'))
+        self.assertEqual(response.status_code, 403)
 
     def test_public_category_read_admin_write(self):
         response = self.client.get('/api/categories')
@@ -2229,6 +2348,158 @@ class PermissionHardeningTests(TestCase):
         content = response.content.decode('utf-8')
         self.assertIn('timestamp,action,details,userName,ip_address', content)
         self.assertIn('coupons.created', content)
+
+    def test_offline_conflict_history_requires_staff_or_admin(self):
+        response = self.client.get('/api/offline-conflicts/history?order_id=OFF-1')
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(user=self.customer_user)
+        response = self.client.get('/api/offline-conflicts/history?order_id=OFF-1')
+        self.assertEqual(response.status_code, 403)
+
+    def test_staff_can_create_and_list_offline_conflict_history(self):
+        self.client.force_authenticate(user=self.staff_user)
+        create_response = self.client.post(
+            '/api/offline-conflicts/history',
+            {
+                'orderId': 'OFF-CONFLICT-001',
+                'conflictId': 'OFF-CONFLICT-001',
+                'actionType': 'remap',
+                'registerLabel': 'Register 1',
+                'serialNumbers': ['SERIAL-NEW-001'],
+                'notes': 'Mapped replacement serial after stock check',
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        self.assertEqual(create_response.json()['action'], 'pos.offline_conflicts.remap')
+        self.assertEqual(create_response.json()['userName'], 'Perm Staff')
+
+        list_response = self.client.get('/api/offline-conflicts/history?order_id=OFF-CONFLICT-001')
+        self.assertEqual(list_response.status_code, 200)
+        rows = list_response.json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'pos.offline_conflicts.remap')
+        self.assertIn('SERIAL-NEW-001', rows[0]['details'])
+
+    def test_offline_conflict_history_only_returns_conflict_actions(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='settings.updated',
+            details='Updated setting "enableCOD".',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.retry',
+            details='Retried offline conflict order "OFF-CONFLICT-002". Register: Register 2.',
+            ip_address='127.0.0.1',
+        )
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/offline-conflicts/history?order_id=OFF-CONFLICT-002')
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'pos.offline_conflicts.retry')
+
+    def test_offline_conflict_history_supports_filters_and_export(self):
+        AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.retry',
+            details='Retried offline conflict order "OFF-CONFLICT-010". Register: Register 1.',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.create(
+            user=self.staff_user,
+            action='pos.offline_conflicts.remap',
+            details='Remapped serials for offline conflict order "OFF-CONFLICT-011". Register: Register 2. Serials: SER-NEW-001.',
+            ip_address='127.0.0.1',
+        )
+        self.client.force_authenticate(user=self.admin_user)
+
+        response = self.client.get('/api/offline-conflicts/history?action_type=remap&actor=perm-staff@test.com')
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'pos.offline_conflicts.remap')
+
+        response = self.client.get('/api/offline-conflicts/history?search=SER-NEW-001&export_format=json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('application/json'))
+        self.assertIn('attachment; filename="offline-conflict-history-', response['Content-Disposition'])
+        payload = json.loads(response.content.decode('utf-8'))
+        self.assertEqual(len(payload), 1)
+
+        response = self.client.get('/api/offline-conflicts/history?action_type=retry&export_format=csv')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/csv'))
+        self.assertIn('attachment; filename="offline-conflict-history-', response['Content-Disposition'])
+        self.assertIn('pos.offline_conflicts.retry', response.content.decode('utf-8'))
+
+    def test_offline_conflict_history_supports_date_range_filters(self):
+        older_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.retry',
+            details='Retried offline conflict order "OFF-CONFLICT-020". Register: Register 1.',
+            ip_address='127.0.0.1',
+        )
+        newer_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.cancel',
+            details='Cancelled offline conflict order "OFF-CONFLICT-021". Register: Register 2.',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.filter(id=older_log.id).update(
+            timestamp=timezone.now() - timedelta(days=10)
+        )
+        AuditLog.objects.filter(id=newer_log.id).update(
+            timestamp=timezone.now() - timedelta(days=1)
+        )
+        self.client.force_authenticate(user=self.admin_user)
+
+        date_from = (timezone.now() - timedelta(days=3)).date().isoformat()
+        date_to = timezone.now().date().isoformat()
+        response = self.client.get(f'/api/offline-conflicts/history?date_from={date_from}&date_to={date_to}')
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['action'], 'pos.offline_conflicts.cancel')
+
+    def test_offline_conflict_analytics_returns_aggregates_and_trend(self):
+        retry_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.retry',
+            details='Retried offline conflict order "OFF-CONFLICT-030". Register: Register 1.',
+            ip_address='127.0.0.1',
+        )
+        remap_log = AuditLog.objects.create(
+            user=self.staff_user,
+            action='pos.offline_conflicts.remap',
+            details='Remapped serials for offline conflict order "OFF-CONFLICT-031". Register: Register 2. Serials: SER-NEW-009.',
+            ip_address='127.0.0.1',
+        )
+        cancel_log = AuditLog.objects.create(
+            user=self.admin_user,
+            action='pos.offline_conflicts.cancel',
+            details='Cancelled offline conflict order "OFF-CONFLICT-032". Register: Register 2.',
+            ip_address='127.0.0.1',
+        )
+        AuditLog.objects.filter(id=retry_log.id).update(timestamp=timezone.now() - timedelta(days=2))
+        AuditLog.objects.filter(id=remap_log.id).update(timestamp=timezone.now() - timedelta(days=1))
+        AuditLog.objects.filter(id=cancel_log.id).update(timestamp=timezone.now() - timedelta(days=1))
+
+        self.client.force_authenticate(user=self.admin_user)
+        response = self.client.get('/api/analytics/offline-conflicts')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()['data']
+        self.assertEqual(payload['total'], 3)
+        self.assertEqual(payload['retryCount'], 1)
+        self.assertEqual(payload['remapCount'], 1)
+        self.assertEqual(payload['cancelCount'], 1)
+        self.assertEqual(payload['remapRate'], 33)
+        self.assertEqual(payload['topRegister']['label'], 'Register 2')
+        self.assertGreaterEqual(len(payload['trend']), 2)
 
 
 

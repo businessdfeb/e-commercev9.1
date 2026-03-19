@@ -6,7 +6,8 @@ from .views import (
     validate_coupon, create_payment_intent, current_user_view,
     BatchViewSet, RawMaterialViewSet, ShiftViewSet, StaffDetailViewSet,
     SerialNumberViewSet, CouponViewSet, DeliveryZoneViewSet, AuditLogViewSet,
-    current_shift, open_shift, close_shift, manager_analytics, customers_view
+    current_shift, open_shift, close_shift, order_quote, manager_analytics, customers_view,
+    offline_conflict_history, offline_conflict_analytics
 )
 
 router = DefaultRouter(trailing_slash=False) # Prefer slashless URLs from the frontend
@@ -29,9 +30,12 @@ router.register(r'audit-logs', AuditLogViewSet)
 urlpatterns = [
     # Custom paths FIRST (before router) to prevent router from capturing these as <pk>
     path('audit-logs/export', AuditLogViewSet.as_view({'get': 'export'}), name='audit_logs_export'),
+    path('offline-conflicts/history', offline_conflict_history, name='offline_conflict_history'),
+    path('analytics/offline-conflicts', offline_conflict_analytics, name='offline_conflict_analytics'),
     path('shifts/current', current_shift, name='current_shift'),
     path('shifts/open', open_shift, name='open_shift'),
     path('shifts/close', close_shift, name='close_shift'),
+    path('orders/quote', order_quote, name='order_quote'),
     path('login', login_view, name='login'),
     path('register', register_view, name='register'),
     path('coupons/validate', validate_coupon, name='validate_coupon'),

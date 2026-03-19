@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Customer, KnowledgeBaseEntry } from '../types';
-import { getStoredAuthUser, isAdmin } from '../utils/auth';
+import { canAccessAdminConsole, getStoredAuthUser, isAdmin } from '../utils/auth';
 import { clearApiCache, fetchJsonWithCache } from '../utils/apiCache';
 
 const KNOWLEDGE_BASE_CACHE_TTL_MS = 10_000;
@@ -41,10 +41,10 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const fetchCustomers = async () => {
     const storedUser = getStoredAuthUser();
-    if (!isAdmin(storedUser)) {
+    if (!canAccessAdminConsole(storedUser)) {
       setCustomers([]);
       setCustomerAccessDenied(Boolean(storedUser));
-      setCustomerError(storedUser ? 'Customer data is only available to admin accounts.' : '');
+      setCustomerError(storedUser ? 'Customer lookup is only available to signed-in staff and admin accounts.' : '');
       return;
     }
 

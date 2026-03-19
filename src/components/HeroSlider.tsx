@@ -100,9 +100,9 @@ export default function HeroSlider() {
 
       {/* Dots Indicator */}
       <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30 flex gap-2">
-        {slides.map((_, idx) => (
+        {slides.map((slide, idx) => (
           <button
-            key={idx}
+            key={`${slide.id}-${slide.title || idx}`}
             onClick={() => setCurrent(idx)}
             className={`w-2.5 h-2.5 rounded-full transition-all ${
               idx === current ? 'bg-white w-8' : 'bg-white/50 hover:bg-white/80'

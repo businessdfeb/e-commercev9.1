@@ -145,6 +145,143 @@ def create_audit_log(request, action, details):
     )
 
 
+def build_offline_conflict_log_details(action_type, order_id, register_label='', notes='', serial_numbers=None):
+    action_label_map = {
+        'retry': 'Retried',
+        'cancel': 'Cancelled',
+        'remap': 'Remapped serials for',
+    }
+    action_label = action_label_map.get(action_type, 'Updated')
+    detail_parts = [f'{action_label} offline conflict order "{order_id}".']
+    if register_label:
+        detail_parts.append(f'Register: {register_label}.')
+    if serial_numbers:
+        detail_parts.append(f'Serials: {", ".join(serial_numbers)}.')
+    if notes:
+        detail_parts.append(f'Notes: {notes}.')
+    return ' '.join(detail_parts)
+
+
+def build_offline_conflict_history_queryset(request):
+    order_id = (request.query_params.get('order_id') or '').strip()
+    conflict_id = (request.query_params.get('conflict_id') or '').strip()
+    action_type = (request.query_params.get('action_type') or '').strip().lower()
+    actor = (request.query_params.get('actor') or '').strip()
+    search = (request.query_params.get('search') or '').strip()
+    date_from = (request.query_params.get('date_from') or '').strip()
+    date_to = (request.query_params.get('date_to') or '').strip()
+
+    queryset = AuditLog.objects.select_related('user').filter(
+        action__startswith='pos.offline_conflicts.'
+    ).order_by('-timestamp', '-id')
+
+    if order_id:
+        queryset = queryset.filter(details__icontains=f'"{order_id}"')
+    if conflict_id:
+        queryset = queryset.filter(details__icontains=conflict_id)
+    if action_type in {'retry', 'cancel', 'remap'}:
+        queryset = queryset.filter(action=f'pos.offline_conflicts.{action_type}')
+    if actor:
+        queryset = queryset.filter(
+            Q(user__id__icontains=actor)
+            | Q(user__name__icontains=actor)
+            | Q(user__email__icontains=actor)
+            | Q(user__username__icontains=actor)
+        )
+    if search:
+        queryset = queryset.filter(
+            Q(details__icontains=search)
+            | Q(action__icontains=search)
+        )
+    if date_from:
+        try:
+            parsed_date_from = datetime.strptime(date_from, '%Y-%m-%d').date()
+            start_of_day = timezone.make_aware(
+                datetime.combine(parsed_date_from, datetime.min.time()),
+                timezone.get_current_timezone(),
+            )
+            queryset = queryset.filter(timestamp__gte=start_of_day)
+        except ValueError:
+            pass
+    if date_to:
+        try:
+            parsed_date_to = datetime.strptime(date_to, '%Y-%m-%d').date()
+            end_of_day = timezone.make_aware(
+                datetime.combine(parsed_date_to, datetime.max.time()),
+                timezone.get_current_timezone(),
+            )
+            queryset = queryset.filter(timestamp__lte=end_of_day)
+        except ValueError:
+            pass
+
+    return queryset
+
+
+def summarize_offline_conflict_logs(queryset):
+    rows = list(queryset[:500])
+    action_counts = {'retry': 0, 'remap': 0, 'cancel': 0}
+    trend_map = {}
+    register_counts = {}
+    actor_counts = {}
+
+    for entry in rows:
+        action_name = (entry.action or '').replace('pos.offline_conflicts.', '')
+        if action_name in action_counts:
+            action_counts[action_name] += 1
+
+        day_key = timezone.localtime(entry.timestamp).date().isoformat() if entry.timestamp else ''
+        if day_key:
+            trend_map.setdefault(day_key, {'retry': 0, 'remap': 0, 'cancel': 0})
+            if action_name in action_counts:
+                trend_map[day_key][action_name] += 1
+
+        details = entry.details or ''
+        register_match = re.search(r'Register:\s([^.]*)\.', details)
+        if register_match:
+            register_label = register_match.group(1).strip()
+            if register_label:
+                register_counts[register_label] = register_counts.get(register_label, 0) + 1
+
+        actor_label = (
+            entry.user.name
+            or entry.user.username
+            or entry.user.email
+            or entry.user.id
+        ) if entry.user else 'System'
+        actor_counts[actor_label] = actor_counts.get(actor_label, 0) + 1
+
+    total = len(rows)
+    top_register = sorted(register_counts.items(), key=lambda item: item[1], reverse=True)
+    top_actor = sorted(actor_counts.items(), key=lambda item: item[1], reverse=True)
+    trend_rows = []
+    for date_key in sorted(trend_map.keys())[-7:]:
+        counts = trend_map[date_key]
+        trend_rows.append({
+            'date': date_key,
+            'retry': counts['retry'],
+            'remap': counts['remap'],
+            'cancel': counts['cancel'],
+            'total': counts['retry'] + counts['remap'] + counts['cancel'],
+        })
+
+    return {
+        'total': total,
+        'retryCount': action_counts['retry'],
+        'remapCount': action_counts['remap'],
+        'cancelCount': action_counts['cancel'],
+        'remapRate': round((action_counts['remap'] / total) * 100) if total else 0,
+        'topRegister': {
+            'label': top_register[0][0],
+            'count': top_register[0][1],
+        } if top_register else None,
+        'topActor': {
+            'label': top_actor[0][0],
+            'count': top_actor[0][1],
+        } if top_actor else None,
+        'trend': trend_rows,
+    }
+
+
 def resolve_requested_role(requested_role, request_user):
     role = requested_role or User.ROLE_CUSTOMER
     valid_roles = {choice[0] for choice in User.ROLE_CHOICES}
@@ -257,6 +394,191 @@ def calculate_coupon_discount_or_raise(code, subtotal):
         discount = float(coupon.value or 0)
 
     return coupon, round(max(0.0, discount), 2)
+
+
+def calculate_manual_discount_or_raise(raw_discount, subtotal):
+    if not raw_discount:
+        return {
+            'type': 'percentage',
+            'value': 0.0,
+            'amount': 0.0,
+        }
+
+    if not isinstance(raw_discount, dict):
+        raise ValidationError({'manualDiscount': 'Manual discount must be an object.'})
+
+    discount_type = str(raw_discount.get('type') or 'percentage').strip().lower()
+    if discount_type not in {'percentage', 'fixed'}:
+        raise ValidationError({'manualDiscount': 'Manual discount type must be percentage or fixed.'})
+
+    raw_value = raw_discount.get('value', 0)
+    try:
+        value = float(raw_value or 0)
+    except (TypeError, ValueError):
+        raise ValidationError({'manualDiscount': 'Manual discount value must be numeric.'})
+
+    if value < 0:
+        raise ValidationError({'manualDiscount': 'Manual discount value must be zero or greater.'})
+
+    if discount_type == 'percentage':
+        discount_amount = subtotal * (value / 100)
+    else:
+        discount_amount = value
+
+    return {
+        'type': discount_type,
+        'value': value,
+        'amount': round(min(max(0.0, discount_amount), subtotal), 2),
+    }
+
+
+def resolve_points_redemption_or_raise(raw_requested_points, customer, total_before_points):
+    if raw_requested_points in (None, ''):
+        requested_points = 0
+    else:
+        try:
+            if isinstance(raw_requested_points, bool):
+                raise TypeError
+            if isinstance(raw_requested_points, int):
+                requested_points = raw_requested_points
+            elif isinstance(raw_requested_points, float):
+                if not raw_requested_points.is_integer():
+                    raise ValueError
+                requested_points = int(raw_requested_points)
+            elif isinstance(raw_requested_points, str):
+                cleaned_points = raw_requested_points.strip()
+                if not re.fullmatch(r'-?\d+', cleaned_points):
+                    raise ValueError
+                requested_points = int(cleaned_points)
+            else:
+                raise TypeError
+        except (TypeError, ValueError):
+            raise ValidationError({'pointsToRedeem': 'Points redeemed must be a whole number.'})
+
+    if not requested_points:
+        return 0
+
+    if not customer:
+        raise ValidationError({'pointsToRedeem': 'Only signed-in customers can redeem points.'})
+    if requested_points < 0:
+        raise ValidationError({'pointsToRedeem': 'Points redeemed must be zero or greater.'})
+    if requested_points > int(customer.points or 0):
+        raise ValidationError({'pointsToRedeem': 'Insufficient loyalty points.'})
+    if requested_points > total_before_points:
+        raise ValidationError({'pointsToRedeem': 'Redeemed points cannot exceed the payable total.'})
+    return requested_points
+
+
+def prepare_order_items_or_raise(items_data):
+    if not isinstance(items_data, list) or not items_data:
+        raise ValidationError({'items': 'At least one order item is required.'})
+
+    prepared_items = []
+    subtotal = 0.0
+
+    for item in items_data:
+        prod_id = item.get('id') or item.get('product_id')
+        if not prod_id:
+            raise ValidationError({'items': 'Every order item must include a product id.'})
+
+        try:
+            qty = int(item.get('quantity', 1))
+        except (TypeError, ValueError):
+            raise ValidationError({'items': f'Invalid quantity for product {prod_id}.'})
+
+        if qty <= 0:
+            raise ValidationError({'items': f'Quantity must be positive for product {prod_id}.'})
+
+        try:
+            product = Product.objects.select_for_update().get(id=prod_id)
+        except Product.DoesNotExist:
+            raise ValidationError({'items': f'Product {prod_id} does not exist.'})
+
+        variant = None
+        var_id = item.get('variantId') or item.get('variant_id')
+        if var_id:
+            try:
+                variant = ProductVariant.objects.select_for_update().get(id=var_id, product=product)
+            except ProductVariant.DoesNotExist:
+                raise ValidationError({'items': f'Variant {var_id} does not exist for product {prod_id}.'})
+
+        available_stock = int(product.stock or 0)
+        if variant is not None:
+            available_stock = min(available_stock, int(variant.stock or 0))
+
+        if qty > available_stock:
+            raise ValidationError({'items': f'Insufficient stock for product {product.name or product.id}.'})
+
+        unit_price = get_active_flash_sale_price(product)
+        if variant is not None:
+            unit_price += float(variant.price_modifier or 0)
+
+        subtotal += unit_price * qty
+        prepared_items.append({
+            'product': product,
+            'variant': variant,
+            'quantity': qty,
+            'name': product.name or item.get('name', ''),
+            'price': unit_price,
+            'cost_price': float(product.cost_price or 0),
+            'selectedColor': item.get('selectedColor', ''),
+            'selectedSize': item.get('selectedSize', ''),
+            'serialNumbers': item.get('serialNumbers', []),
+        })
+
+    return prepared_items, round(subtotal, 2)
+
+
+def build_order_pricing_or_raise(data, prepared_items, customer):
+    subtotal = round(sum(item['price'] * item['quantity'] for item in prepared_items), 2)
+    delivery_method = data.get('deliveryMethod') or 'shipping'
+    checkout_settings = get_checkout_settings()
+    shipping_fee = 0.0
+    if delivery_method != 'pickup':
+        shipping_fee = float(checkout_settings['flat_rate_shipping'])
+        threshold = float(checkout_settings['free_shipping_threshold'])
+        if threshold > 0 and subtotal >= threshold:
+            shipping_fee = 0.0
+
+    manual_discount = calculate_manual_discount_or_raise(
+        data.get('manualDiscount') or {
+            'type': data.get('manualDiscountType'),
+            'value': data.get('manualDiscountValue'),
+        },
+        subtotal,
+    )
+    taxable_subtotal = max(0.0, subtotal - manual_discount['amount'])
+    vat = round(taxable_subtotal * (float(checkout_settings['tax_rate']) / 100), 2)
+    coupon, coupon_discount = calculate_coupon_discount_or_raise(data.get('couponCode'), taxable_subtotal)
+
+    total_discount = round(manual_discount['amount'] + coupon_discount, 2)
+    total_before_points = round(max(0.0, taxable_subtotal + shipping_fee + vat - coupon_discount), 2)
+    raw_requested_points = data.get('points_redeemed')
+    if raw_requested_points in (None, ''):
+        raw_requested_points = data.get('pointsToRedeem')
+    points_redeemed = resolve_points_redemption_or_raise(raw_requested_points, customer, total_before_points)
+    order_total = round(max(0.0, total_before_points - points_redeemed), 2)
+
+    return {
+        'subtotal': subtotal,
+        'shippingFee': round(shipping_fee, 2),
+        'tax': vat,
+        'taxRate': float(checkout_settings['tax_rate']),
+        'manualDiscount': manual_discount,
+        'coupon': coupon,
+        'couponDiscount': round(coupon_discount, 2),
+        'discount': total_discount,
+        'pointsRedeemed': points_redeemed,
+        'total': order_total,
+    }
+
+
+def get_shift_scope(request):
+    register_label = (request.query_params.get('register') or request.data.get('register_label') or request.data.get('registerLabel') or '').strip()
+    queryset = Shift.objects.filter(status='Open', user=request.user)
+    if register_label:
+        queryset = queryset.filter(register_label=register_label)
+    return queryset, register_label
 
 
 def build_public_order_payload(order):
@@ -627,16 +949,96 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         response['Content-Disposition'] = f'attachment; filename="prostore-audit-logs-{date_stamp}.json"'
         return response
 
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsStaffOrAdminRole])
+def offline_conflict_history(request):
+    if request.method == 'GET':
+        export_format = (request.query_params.get('export_format') or '').strip().lower()
+        queryset = build_offline_conflict_history_queryset(request)
+        paginate = request.query_params.get('page') or request.query_params.get('page_size')
+        if paginate and export_format not in {'csv', 'json'}:
+            paginator = AuditLogPagination()
+            page = paginator.paginate_queryset(queryset, request)
+            serializer = AuditLogSerializer(page, many=True)
+            return paginator.get_paginated_response(serializer.data)
+
+        rows = AuditLogSerializer(queryset[:100], many=True).data
+        if export_format == 'csv':
+            response = HttpResponse(content_type='text/csv')
+            response['Content-Disposition'] = f'attachment; filename="offline-conflict-history-{timezone.now().strftime("%Y-%m-%d")}.csv"'
+            writer = csv.writer(response)
+            writer.writerow(['timestamp', 'action', 'details', 'userName', 'ip_address'])
+            for row in rows:
+                writer.writerow([
+                    row.get('timestamp', ''),
+                    row.get('action', ''),
+                    row.get('details', ''),
+                    row.get('userName') or 'System',
+                    row.get('ip_address', ''),
+                ])
+            return response
+        if export_format == 'json':
+            response = HttpResponse(
+                json.dumps(rows, indent=2),
+                content_type='application/json',
+            )
+            response['Content-Disposition'] = f'attachment; filename="offline-conflict-history-{timezone.now().strftime("%Y-%m-%d")}.json"'
+            return response
+        return Response(rows)
+
+    order_id = (request.data.get('orderId') or '').strip()
+    if not order_id:
+        return Response({'orderId': ['Order id is required.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    action_type = (request.data.get('actionType') or '').strip().lower()
+    if action_type not in {'retry', 'cancel', 'remap'}:
+        return Response({'actionType': ['Action type must be retry, cancel, or remap.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    register_label = (request.data.get('registerLabel') or '').strip()
+    notes = (request.data.get('notes') or '').strip()
+    conflict_id = (request.data.get('conflictId') or '').strip()
+    serial_numbers = request.data.get('serialNumbers') or []
+    if not isinstance(serial_numbers, list):
+        return Response({'serialNumbers': ['Serial numbers must be a list.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    details = build_offline_conflict_log_details(
+        action_type,
+        order_id,
+        register_label=register_label,
+        notes=' '.join(part for part in [f'Conflict: {conflict_id}' if conflict_id else '', notes] if part),
+        serial_numbers=[str(value).strip() for value in serial_numbers if str(value).strip()],
+    )
+    create_audit_log(request, f'pos.offline_conflicts.{action_type}', details)
+    return Response(AuditLogSerializer(AuditLog.objects.latest('id')).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+@permission_classes([IsStaffOrAdminRole])
+def offline_conflict_analytics(request):
+    queryset = build_offline_conflict_history_queryset(request)
+    return Response({
+        'success': True,
+        'data': summarize_offline_conflict_logs(queryset),
+    })
+
 class ShiftViewSet(viewsets.ModelViewSet):
-    queryset = Shift.objects.all()
+    queryset = Shift.objects.select_related('user').prefetch_related('orders').all()
     serializer_class = ShiftSerializer
     permission_classes = [IsStaffOrAdminRole]
     lookup_field = 'id'
 
+    def get_queryset(self):
+        queryset = super().get_queryset().order_by('-start_time', '-id')
+        if is_admin_user(self.request.user):
+            return queryset
+        return queryset.filter(user=self.request.user)
+
 @api_view(['GET'])
 @permission_classes([IsStaffOrAdminRole])
 def current_shift(request):
-    shift = Shift.objects.filter(status='Open').order_by('-start_time').first()
+    scoped_shifts, _register_label = get_shift_scope(request)
+    shift = scoped_shifts.order_by('-start_time').first()
     if shift:
         return Response(ShiftSerializer(shift).data)
     return Response(None)
@@ -644,15 +1046,13 @@ def current_shift(request):
 @api_view(['POST'])
 @permission_classes([IsStaffOrAdminRole])
 def open_shift(request):
-    # Close any existing open shift
-    Shift.objects.filter(status='Open').update(status='Closed', end_time=timezone.now())
-
-    # Use the authenticated user's ID if available
-    shift_user = request.user
+    scoped_shifts, register_label = get_shift_scope(request)
+    scoped_shifts.update(status='Closed', end_time=timezone.now())
 
     shift = Shift.objects.create(
         id=f"SH-{uuid.uuid4().hex[:8]}",
-        user=shift_user,
+        user=request.user,
+        register_label=register_label or 'Register 1',
         start_time=timezone.now(),
         starting_cash=request.data.get('starting_cash') or request.data.get('startingCash') or 0,
         status='Open'
@@ -663,7 +1063,8 @@ def open_shift(request):
 @permission_classes([IsStaffOrAdminRole])
 def close_shift(request):
     from django.db.models import Sum
-    shift = Shift.objects.filter(status='Open').order_by('-start_time').first()
+    scoped_shifts, _register_label = get_shift_scope(request)
+    shift = scoped_shifts.order_by('-start_time').first()
     if not shift:
         return Response({'success': False, 'message': 'No open shift to close.'}, status=400)
     
@@ -678,6 +1079,39 @@ def close_shift(request):
     shift.save()
     
     return Response({'success': True, 'shift': ShiftSerializer(shift).data})
+
+
+@api_view(['POST'])
+@permission_classes([IsStaffOrAdminRole])
+def order_quote(request):
+    data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+    customer_id = data.get('customer_id') or data.get('customerId')
+    customer = None
+
+    if customer_id and customer_id != 'guest':
+        customer = User.objects.filter(id=customer_id, role=User.ROLE_CUSTOMER).first()
+
+    from django.db import transaction
+
+    with transaction.atomic():
+        prepared_items, _subtotal = prepare_order_items_or_raise(request.data.get('items', []))
+        pricing = build_order_pricing_or_raise(data, prepared_items, customer)
+
+    return Response({
+        'success': True,
+        'quote': {
+            'subtotal': pricing['subtotal'],
+            'shippingFee': pricing['shippingFee'],
+            'tax': pricing['tax'],
+            'taxRate': pricing['taxRate'],
+            'discount': pricing['discount'],
+            'manualDiscount': pricing['manualDiscount'],
+            'couponDiscount': pricing['couponDiscount'],
+            'couponCode': pricing['coupon'].code if pricing['coupon'] else '',
+            'pointsRedeemed': pricing['pointsRedeemed'],
+            'total': pricing['total'],
+        }
+    })
 
 @api_view(['GET'])
 @permission_classes([IsStaffOrAdminRole])
@@ -870,7 +1304,7 @@ def current_user_view(request):
     })
 
 @api_view(['GET'])
-@permission_classes([IsAdminRole])
+@permission_classes([IsStaffOrAdminRole])
 def customers_view(request):
     customer_rows = (
         User.objects
@@ -1350,132 +1784,44 @@ class OrderViewSet(viewsets.ModelViewSet):
             if not shift:
                 raise ValidationError({'shift_id': f'Shift {shift_id} does not exist.'})
 
-        items_data = request.data.get('items', [])
-        if not isinstance(items_data, list) or not items_data:
-            raise ValidationError({'items': 'At least one order item is required.'})
-
         with transaction.atomic():
-            prepared_items = []
-            subtotal = 0.0
-
-            for item in items_data:
-                prod_id = item.get('id') or item.get('product_id')
-                if not prod_id:
-                    raise ValidationError({'items': 'Every order item must include a product id.'})
-
-                try:
-                    qty = int(item.get('quantity', 1))
-                except (TypeError, ValueError):
-                    raise ValidationError({'items': f'Invalid quantity for product {prod_id}.'})
-
-                if qty <= 0:
-                    raise ValidationError({'items': f'Quantity must be positive for product {prod_id}.'})
-
-                try:
-                    product = Product.objects.select_for_update().get(id=prod_id)
-                except Product.DoesNotExist:
-                    raise ValidationError({'items': f'Product {prod_id} does not exist.'})
-
-                variant = None
-                var_id = item.get('variantId') or item.get('variant_id')
-                if var_id:
-                    try:
-                        variant = ProductVariant.objects.select_for_update().get(id=var_id, product=product)
-                    except ProductVariant.DoesNotExist:
-                        raise ValidationError({'items': f'Variant {var_id} does not exist for product {prod_id}.'})
-
-                available_stock = int(product.stock or 0)
-                if variant is not None:
-                    available_stock = min(available_stock, int(variant.stock or 0))
-
-                if qty > available_stock:
-                    raise ValidationError({'items': f'Insufficient stock for product {product.name or product.id}.'})
-
-                unit_price = get_active_flash_sale_price(product)
-                if variant is not None:
-                    unit_price += float(variant.price_modifier or 0)
-
-                subtotal += unit_price * qty
-                prepared_items.append({
-                    'product': product,
-                    'variant': variant,
-                    'quantity': qty,
-                    'name': product.name or item.get('name', ''),
-                    'price': unit_price,
-                    'cost_price': float(product.cost_price or 0),
-                    'selectedColor': item.get('selectedColor', ''),
-                    'selectedSize': item.get('selectedSize', ''),
-                    'serialNumbers': item.get('serialNumbers', []),
-                })
-
+            prepared_items, _subtotal = prepare_order_items_or_raise(request.data.get('items', []))
+            pricing = build_order_pricing_or_raise(data, prepared_items, customer)
             delivery_method = data.get('deliveryMethod') or 'shipping'
-            checkout_settings = get_checkout_settings()
-            shipping_fee = 0.0
-            if delivery_method != 'pickup':
-                shipping_fee = float(checkout_settings['flat_rate_shipping'])
-                threshold = float(checkout_settings['free_shipping_threshold'])
-                if threshold > 0 and subtotal >= threshold:
-                    shipping_fee = 0.0
+            payment_method = data.get('paymentMethod')
+            normalized_payment_method = (payment_method or '').strip().lower()
+            cash_tendered = None
+            change_due = None
 
-            vat = subtotal * (float(checkout_settings['tax_rate']) / 100)
-            coupon, discount = calculate_coupon_discount_or_raise(data.get('couponCode'), subtotal)
-
-            total_before_points = max(0.0, subtotal + shipping_fee + vat - discount)
-            raw_requested_points = data.get('points_redeemed')
-            if raw_requested_points in (None, ''):
-                raw_requested_points = data.get('pointsToRedeem')
-
-            if raw_requested_points in (None, ''):
-                requested_points = 0
-            else:
+            if normalized_payment_method == 'cash':
+                raw_cash_tendered = data.get('cashTendered')
+                if raw_cash_tendered in {None, ''}:
+                    raise ValidationError({'cashTendered': 'Cash tendered is required for cash payments.'})
                 try:
-                    if isinstance(raw_requested_points, bool):
-                        raise TypeError
-                    if isinstance(raw_requested_points, int):
-                        requested_points = raw_requested_points
-                    elif isinstance(raw_requested_points, float):
-                        if not raw_requested_points.is_integer():
-                            raise ValueError
-                        requested_points = int(raw_requested_points)
-                    elif isinstance(raw_requested_points, str):
-                        cleaned_points = raw_requested_points.strip()
-                        if not re.fullmatch(r'-?\d+', cleaned_points):
-                            raise ValueError
-                        requested_points = int(cleaned_points)
-                    else:
-                        raise TypeError
+                    cash_tendered = round(float(raw_cash_tendered), 2)
                 except (TypeError, ValueError):
-                    raise ValidationError({'pointsToRedeem': 'Points redeemed must be a whole number.'})
-            points_redeemed = 0
-
-            if requested_points:
-                if not customer:
-                    raise ValidationError({'pointsToRedeem': 'Only signed-in customers can redeem points.'})
-                if requested_points < 0:
-                    raise ValidationError({'pointsToRedeem': 'Points redeemed must be zero or greater.'})
-                if requested_points > int(customer.points or 0):
-                    raise ValidationError({'pointsToRedeem': 'Insufficient loyalty points.'})
-                if requested_points > total_before_points:
-                    raise ValidationError({'pointsToRedeem': 'Redeemed points cannot exceed the payable total.'})
-                points_redeemed = requested_points
-
-            order_total = round(max(0.0, total_before_points - points_redeemed), 2)
+                    raise ValidationError({'cashTendered': 'Cash tendered must be a number.'})
+                if cash_tendered < pricing['total']:
+                    raise ValidationError({'cashTendered': 'Cash tendered must be greater than or equal to the order total.'})
+                change_due = round(max(0.0, cash_tendered - pricing['total']), 2)
 
             order = Order.objects.create(
                 id=order_id,
                 customer=customer,
                 customer_name=data.get('customer_name') or data.get('customer') or (customer.name if customer else None),
-                total=order_total,
+                total=pricing['total'],
                 status=data.get('status', 'Pending'),
-                paymentMethod=data.get('paymentMethod'),
+                paymentMethod=payment_method,
                 deliveryMethod=delivery_method,
                 phone=data.get('phone'),
                 email=data.get('email'),
                 note=data.get('note'),
                 shippingAddress=data.get('shippingAddress'),
-                discount=discount,
-                couponCode=coupon.code if coupon else None,
-                points_redeemed=points_redeemed,
+                discount=pricing['discount'],
+                cash_tendered=cash_tendered,
+                change_due=change_due,
+                couponCode=pricing['coupon'].code if pricing['coupon'] else None,
+                points_redeemed=pricing['pointsRedeemed'],
                 shift=shift
             )
 
@@ -1521,12 +1867,12 @@ class OrderViewSet(viewsets.ModelViewSet):
                     prepared_item['variant'].stock = int(prepared_item['variant'].stock or 0) - prepared_item['quantity']
                     prepared_item['variant'].save(update_fields=['stock'])
 
-            if coupon:
-                coupon.usage_count = int(coupon.usage_count or 0) + 1
-                coupon.save(update_fields=['usage_count'])
+            if pricing['coupon']:
+                pricing['coupon'].usage_count = int(pricing['coupon'].usage_count or 0) + 1
+                pricing['coupon'].save(update_fields=['usage_count'])
 
-            if customer and points_redeemed:
-                customer.points = int(customer.points or 0) - points_redeemed
+            if customer and pricing['pointsRedeemed']:
+                customer.points = int(customer.points or 0) - pricing['pointsRedeemed']
                 customer.save(update_fields=['points'])
 
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)

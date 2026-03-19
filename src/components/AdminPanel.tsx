@@ -52,7 +52,7 @@ export default function AdminPanel({ user }: AdminPanelProps) {
   const renderContent = () => {
     switch (activeTab) {
       case 'dashboard': return <DashboardView onNavigate={setSafeActiveTab} />;
-      case 'pos': return <POSView />;
+      case 'pos': return <POSView user={user} />;
       case 'oms': return <OMSView />;
       case 'inventory': return <InventoryView />;
       case 'shifts': return <ShiftManagementView />;

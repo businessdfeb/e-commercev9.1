@@ -127,6 +127,7 @@ class StaffDetail(models.Model):
 class Shift(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
+    register_label = models.CharField(max_length=100, null=True, blank=True)
     start_time = models.DateTimeField(auto_now_add=True, null=True, blank=True)
     end_time = models.DateTimeField(null=True, blank=True)
     starting_cash = models.FloatField(default=0)
@@ -155,6 +156,8 @@ class Order(models.Model):
     shippingAddress = models.TextField(null=True, blank=True)
     paymentMethod = models.CharField(max_length=100, null=True, blank=True)
     discount = models.FloatField(default=0)
+    cash_tendered = models.FloatField(null=True, blank=True)
+    change_due = models.FloatField(null=True, blank=True)
     couponCode = models.CharField(max_length=100, null=True, blank=True)
     points_redeemed = models.IntegerField(default=0)
     shift = models.ForeignKey('Shift', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')

@@ -374,7 +374,7 @@ export function AccountView({ user, onUserChange }: { user: UserProfile & any, o
                             const displayItem = getOrderItemDisplay(item);
 
                             return (
-                            <div key={idx} className="relative shrink-0">
+                            <div key={`${item.id || displayItem.name}-${item.variantId || item.selectedColor || item.selectedSize || 'default'}-${idx}`} className="relative shrink-0">
                               <span className="absolute -top-2 -left-2 bg-gray-900 text-white text-xs w-6 h-6 flex items-center justify-center rounded-full border-2 border-white shadow-sm z-10">
                                 {idx + 1}
                               </span>

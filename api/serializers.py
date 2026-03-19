@@ -86,9 +86,34 @@ class RawMaterialSerializer(serializers.ModelSerializer):
         }
 
 class ShiftSerializer(serializers.ModelSerializer):
+    userName = serializers.SerializerMethodField()
+    orderCount = serializers.SerializerMethodField()
+    salesTotal = serializers.SerializerMethodField()
+    expectedCash = serializers.SerializerMethodField()
+    cashVariance = serializers.SerializerMethodField()
+
     class Meta:
         model = Shift
         fields = '__all__'
+
+    def get_userName(self, obj):
+        if not obj.user:
+            return 'Unassigned'
+        return obj.user.name or obj.user.username or obj.user.email or obj.user.id
+
+    def get_orderCount(self, obj):
+        return obj.orders.count()
+
+    def get_salesTotal(self, obj):
+        return round(sum(float(order.total or 0) for order in obj.orders.all()), 2)
+
+    def get_expectedCash(self, obj):
+        return round(float(obj.ending_cash or obj.starting_cash or 0), 2)
+
+    def get_cashVariance(self, obj):
+        if obj.actual_cash is None:
+            return 0
+        return round(float(obj.actual_cash or 0) - float(obj.ending_cash or obj.starting_cash or 0), 2)
 
 class StaffDetailSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)

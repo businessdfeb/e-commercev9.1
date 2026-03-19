@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Search, ShoppingCart, Trash2, Plus, Minus, CreditCard, Printer, 
   User, Clock, Wifi, Lock, PauseCircle, Tag, X, 
@@ -11,17 +11,75 @@ import html2canvas from 'html2canvas';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Product, Customer } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
+import { clearApiCache } from '../utils/apiCache';
+import { notifyOfflineConflictInvalidated } from '../utils/offlineConflictEvents';
 
 import { useProducts } from './ProductContext';
 import { useCustomers } from './CustomerContext';
 import { useOrders } from './OrderContext';
+import type { AuthUser } from '../utils/auth';
 
-export default function POSView() {
+type PosCartItem = {
+  product: Product;
+  quantity: number;
+  selectedColor?: string;
+  selectedSize?: string;
+  variantId?: string;
+  serialNumbers?: string[];
+};
+
+type HeldOrder = {
+  id: string;
+  cart: PosCartItem[];
+  customer: Customer | null;
+  time: string;
+};
+
+type PricingQuote = {
+  subtotal: number;
+  shippingFee: number;
+  tax: number;
+  taxRate: number;
+  discount: number;
+  manualDiscount: {
+    type: 'percentage' | 'fixed';
+    value: number;
+    amount: number;
+  };
+  couponDiscount: number;
+  couponCode: string;
+  pointsRedeemed: number;
+  total: number;
+};
+
+interface POSViewProps {
+  user?: AuthUser | null;
+}
+
+const POS_REGISTER_STORAGE_KEY = 'prostore_pos_register_label';
+const POS_HELD_ORDERS_PREFIX = 'prostore_pos_held_orders';
+
+const createTransactionId = () => `TRX-${Math.floor(Math.random() * 1000000).toString().padStart(6, '0')}`;
+const roundCurrency = (value: number) => Math.round(value * 100) / 100;
+
+const getStoredRegisterLabel = () => localStorage.getItem(POS_REGISTER_STORAGE_KEY) || 'Register 1';
+
+const getCartItemUnitPrice = (item: PosCartItem) => {
+  const basePrice = item.product.flashSalePrice || item.product.price;
+  if (!item.variantId || !item.product.variants) {
+    return basePrice;
+  }
+
+  const variant = item.product.variants.find(v => v.id === item.variantId);
+  return basePrice + Number(variant?.price_modifier || 0);
+};
+
+export default function POSView({ user }: POSViewProps) {
   const { t } = useLanguage();
-  const { products, updateProduct, refreshProducts } = useProducts();
+  const { products, refreshProducts } = useProducts();
   const { customers } = useCustomers();
   const { addOrder } = useOrders();
-  const [cart, setCart] = useState<{ product: Product; quantity: number; selectedColor?: string; selectedSize?: string; variantId?: string }[]>([]);
+  const [cart, setCart] = useState<PosCartItem[]>([]);
   const [barcodeInput, setBarcodeInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -30,9 +88,11 @@ export default function POSView() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [isLocked, setIsLocked] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockError, setUnlockError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [transactionId, setTransactionId] = useState('');
-  const [heldOrders, setHeldOrders] = useState<{ id: string; cart: { product: Product; quantity: number; selectedColor?: string; selectedSize?: string; variantId?: string }[]; customer: Customer | null; time: Date }[]>([]);
+  const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
   const [currentShift, setCurrentShift] = useState<any>(null);
@@ -46,12 +106,38 @@ export default function POSView() {
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [discountInput, setDiscountInput] = useState({ type: 'percentage', value: 0 });
   const [lastOrder, setLastOrder] = useState<any>(null);
+  const [pricingQuote, setPricingQuote] = useState<PricingQuote>({
+    subtotal: 0,
+    shippingFee: 0,
+    tax: 0,
+    taxRate: 7,
+    discount: 0,
+    manualDiscount: { type: 'percentage', value: 0, amount: 0 },
+    couponDiscount: 0,
+    couponCode: '',
+    pointsRedeemed: 0,
+    total: 0,
+  });
+  const [pricingError, setPricingError] = useState('');
+  const [isPricingLoading, setIsPricingLoading] = useState(false);
+  const [cashTendered, setCashTendered] = useState<number | ''>('');
+  const [offlineConflicts, setOfflineConflicts] = useState<any[]>([]);
+  const [isConflictReviewOpen, setIsConflictReviewOpen] = useState(false);
+  const [activeConflictId, setActiveConflictId] = useState<string | null>(null);
+  const [conflictSerialInputs, setConflictSerialInputs] = useState<Record<string, string>>({});
+  const [conflictHistory, setConflictHistory] = useState<any[]>([]);
+  const [isConflictHistoryLoading, setIsConflictHistoryLoading] = useState(false);
+  const [conflictHistoryError, setConflictHistoryError] = useState('');
+  const [isHeldOrdersPanelOpen, setIsHeldOrdersPanelOpen] = useState(false);
   const [isSerialModalOpen, setIsSerialModalOpen] = useState(false);
   const [currentSerialItemIndex, setCurrentSerialItemIndex] = useState<number | null>(null);
   const [serialInput, setSerialInput] = useState('');
   
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [registerLabel, setRegisterLabel] = useState(getStoredRegisterLabel());
+  const registerLabelRef = useRef(getStoredRegisterLabel());
+  const heldOrdersStorageKeyRef = useRef(`${POS_HELD_ORDERS_PREFIX}_${user?.id || 'guest'}_${registerLabelRef.current}`);
   
   const barcodeInputRef = useRef<HTMLInputElement>(null);
   const receiptRef = useRef<HTMLDivElement>(null);
@@ -65,7 +151,7 @@ export default function POSView() {
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      syncOfflineOrders();
+      void syncOfflineOrders();
     };
     const handleOffline = () => setIsOnline(false);
 
@@ -74,12 +160,12 @@ export default function POSView() {
 
     // Initial sync check
     if (navigator.onLine) {
-      syncOfflineOrders();
+      void syncOfflineOrders();
     }
 
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-    setTransactionId(`TRX-${Math.floor(Math.random() * 1000000).toString().padStart(6, '0')}`);
-    checkShift();
+    setTransactionId(createTransactionId());
+    void checkShift();
     return () => {
       clearInterval(timer);
       window.removeEventListener('online', handleOnline);
@@ -87,10 +173,40 @@ export default function POSView() {
     };
   }, []);
 
+  useEffect(() => {
+    registerLabelRef.current = registerLabel.trim() || 'Register 1';
+    localStorage.setItem(POS_REGISTER_STORAGE_KEY, registerLabelRef.current);
+  }, [registerLabel]);
+
+  useEffect(() => {
+    heldOrdersStorageKeyRef.current = `${POS_HELD_ORDERS_PREFIX}_${user?.id || 'guest'}_${registerLabelRef.current}`;
+    try {
+      const rawHeldOrders = localStorage.getItem(heldOrdersStorageKeyRef.current);
+      if (!rawHeldOrders) {
+        setHeldOrders([]);
+        return;
+      }
+
+      const parsed = JSON.parse(rawHeldOrders) as HeldOrder[];
+      setHeldOrders(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setHeldOrders([]);
+    }
+  }, [registerLabel, user?.id]);
+
+  useEffect(() => {
+    localStorage.setItem(heldOrdersStorageKeyRef.current, JSON.stringify(heldOrders));
+  }, [heldOrders]);
+
+  useEffect(() => {
+    void checkShift();
+  }, [registerLabel]);
+
   const syncOfflineOrders = async () => {
     try {
       const { offlineStore } = await import('../utils/offlineStore');
       const queuedOrders = await offlineStore.getQueuedOrders();
+      setOfflineConflicts(queuedOrders.filter((entry) => entry.status === 'conflict'));
       
       if (queuedOrders.length === 0) return;
       
@@ -98,6 +214,10 @@ export default function POSView() {
       const token = localStorage.getItem('prostore_token');
       
       for (const queued of queuedOrders) {
+        if (queued.status === 'conflict') {
+          continue;
+        }
+
         try {
           const res = await fetch('/api/orders', {
             method: 'POST',
@@ -110,11 +230,21 @@ export default function POSView() {
           
           if (res.ok) {
             await offlineStore.removeQueuedOrder(queued.id);
+          } else {
+            const errorText = await res.text();
+            if (res.status === 400 || res.status === 409) {
+              await offlineStore.markOrderConflict(queued.id, errorText || 'Stock or serial conflict detected during sync.');
+            } else {
+              await offlineStore.markOrderRetry(queued.id, errorText || 'Unable to sync queued order.');
+            }
           }
         } catch (err) {
           console.error(`Failed to sync order ${queued.id}:`, err);
+          await offlineStore.markOrderRetry(queued.id, err instanceof Error ? err.message : 'Network error during sync.');
         }
       }
+      const refreshedQueue = await offlineStore.getQueuedOrders();
+      setOfflineConflicts(refreshedQueue.filter((entry) => entry.status === 'conflict'));
       setIsSyncing(false);
     } catch (err) {
       console.error('Sync error:', err);
@@ -122,10 +252,176 @@ export default function POSView() {
     }
   };
 
+  const openConflictReview = (conflictId?: string) => {
+    const nextId = conflictId || offlineConflicts[0]?.id || null;
+    setActiveConflictId(nextId);
+    if (nextId) {
+      const conflict = offlineConflicts.find((entry) => entry.id === nextId);
+      if (conflict?.data?.items) {
+        const nextInputs: Record<string, string> = {};
+        conflict.data.items.forEach((item: any, index: number) => {
+          if (item.serialNumbers?.length) {
+            nextInputs[`${nextId}:${index}`] = item.serialNumbers.join(', ');
+          }
+        });
+        setConflictSerialInputs(nextInputs);
+      }
+    }
+    setIsConflictReviewOpen(true);
+  };
+
+  const loadConflictHistory = async (conflict: any | null) => {
+    if (!conflict?.data?.id) {
+      setConflictHistory([]);
+      setConflictHistoryError('');
+      return;
+    }
+    try {
+      setIsConflictHistoryLoading(true);
+      setConflictHistoryError('');
+      const token = localStorage.getItem('prostore_token');
+      const params = new URLSearchParams({ order_id: conflict.data.id });
+      const res = await fetch(`/api/offline-conflicts/history?${params.toString()}`, {
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        }
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const rows = await res.json();
+      setConflictHistory(Array.isArray(rows) ? rows : []);
+    } catch (error) {
+      console.error('Unable to load conflict history:', error);
+      setConflictHistory([]);
+      setConflictHistoryError('Unable to load conflict history right now.');
+    } finally {
+      setIsConflictHistoryLoading(false);
+    }
+  };
+
+  const logConflictAction = async (actionType: 'retry' | 'cancel' | 'remap', conflict: any, options?: { serialNumbers?: string[]; notes?: string }) => {
+    try {
+      const token = localStorage.getItem('prostore_token');
+      const response = await fetch('/api/offline-conflicts/history', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          orderId: conflict?.data?.id || conflict?.id,
+          conflictId: conflict?.id,
+          actionType,
+          registerLabel: conflict?.data?.registerLabel || registerLabelRef.current,
+          serialNumbers: options?.serialNumbers || [],
+          notes: options?.notes || '',
+        }),
+      });
+      if (response.ok) {
+        clearApiCache('/api/offline-conflicts/history');
+        clearApiCache('/api/analytics/offline-conflicts');
+        notifyOfflineConflictInvalidated();
+      }
+    } catch (error) {
+      console.error('Unable to log offline conflict action:', error);
+    }
+  };
+
+  const cancelConflictOrder = async (conflictId: string) => {
+    const conflict = offlineConflicts.find((entry) => entry.id === conflictId);
+    const { offlineStore } = await import('../utils/offlineStore');
+    await offlineStore.removeQueuedOrder(conflictId);
+    if (conflict) {
+      await logConflictAction('cancel', conflict, {
+        notes: 'Removed queued order from offline conflict review.',
+      });
+    }
+    const remaining = offlineConflicts.filter((entry) => entry.id !== conflictId);
+    setOfflineConflicts(remaining);
+    setActiveConflictId(remaining[0]?.id || null);
+    setConflictHistory([]);
+    if (remaining.length === 0) {
+      setIsConflictReviewOpen(false);
+    }
+  };
+
+  const retryConflictOrder = async (conflictId: string) => {
+    const conflict = offlineConflicts.find((entry) => entry.id === conflictId);
+    const { offlineStore } = await import('../utils/offlineStore');
+    await offlineStore.markOrderRetry(conflictId, '');
+    if (conflict) {
+      await logConflictAction('retry', conflict, {
+        notes: 'Queued order for another sync attempt.',
+      });
+    }
+    await syncOfflineOrders();
+    const refreshed = await offlineStore.getQueuedOrders();
+    const remainingConflicts = refreshed.filter((entry) => entry.status === 'conflict');
+    setOfflineConflicts(remainingConflicts);
+    setActiveConflictId(remainingConflicts[0]?.id || null);
+    await loadConflictHistory(remainingConflicts[0] || null);
+    if (remainingConflicts.length === 0) {
+      setIsConflictReviewOpen(false);
+    }
+  };
+
+  const remapConflictSerials = async (conflictId: string) => {
+    const conflict = offlineConflicts.find((entry) => entry.id === conflictId);
+    if (!conflict?.data?.items) return;
+
+    const { offlineStore } = await import('../utils/offlineStore');
+    await offlineStore.updateQueuedOrder(conflictId, (order) => ({
+      ...order,
+      status: 'queued',
+      lastError: '',
+      data: {
+        ...order.data,
+        items: (order.data.items || []).map((item: any, index: number) => {
+          const key = `${conflictId}:${index}`;
+          const serialText = conflictSerialInputs[key];
+          if (!serialText) return item;
+          return {
+            ...item,
+            serialNumbers: serialText
+              .split(',')
+              .map((value) => value.trim())
+              .filter(Boolean),
+          };
+        }),
+      },
+    }));
+
+    const remappedSerials = (conflict.data.items || []).flatMap((item: any, index: number) => {
+      const key = `${conflictId}:${index}`;
+      const serialText = conflictSerialInputs[key];
+      if (!serialText) return [];
+      return serialText
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean);
+    });
+    await logConflictAction('remap', conflict, {
+      serialNumbers: remappedSerials,
+      notes: 'Updated serial assignments before retrying sync.',
+    });
+
+    await syncOfflineOrders();
+    const refreshed = await offlineStore.getQueuedOrders();
+    const remainingConflicts = refreshed.filter((entry) => entry.status === 'conflict');
+    setOfflineConflicts(remainingConflicts);
+    setActiveConflictId(remainingConflicts[0]?.id || null);
+    await loadConflictHistory(remainingConflicts[0] || null);
+    if (remainingConflicts.length === 0) {
+      setIsConflictReviewOpen(false);
+    }
+  };
+
   const checkShift = async () => {
     try {
       const token = localStorage.getItem('prostore_token');
-      const res = await fetch('/api/shifts/current', {
+      const params = new URLSearchParams({ register: registerLabelRef.current });
+      const res = await fetch(`/api/shifts/current?${params.toString()}`, {
         headers: { 
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
@@ -153,10 +449,13 @@ export default function POSView() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(shiftFormData)
+        body: JSON.stringify({
+          ...shiftFormData,
+          registerLabel: registerLabelRef.current,
+        })
       });
       if (res.ok) {
-        checkShift();
+        await checkShift();
         setIsShiftModalOpen(false);
       } else {
         const errorText = await res.text();
@@ -183,9 +482,13 @@ export default function POSView() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(closingFormData)
+        body: JSON.stringify({
+          ...closingFormData,
+          registerLabel: registerLabelRef.current,
+        })
       });
       if (res.ok) {
+        setHeldOrders([]);
         setCurrentShift(null);
         setIsClosingShift(false);
         setIsShiftModalOpen(true);
@@ -381,12 +684,13 @@ export default function POSView() {
       id: transactionId,
       cart: [...cart],
       customer: selectedCustomer,
-      time: new Date()
+      time: new Date().toISOString()
     };
     setHeldOrders(prev => [...prev, newHeldOrder]);
     setCart([]);
     setSelectedCustomer(null);
-    setTransactionId(`TRX-${Math.floor(Math.random() * 1000000).toString().padStart(6, '0')}`);
+    setIsHeldOrdersPanelOpen(false);
+    setTransactionId(createTransactionId());
     alert(t('orderHeldSuccess'));
   };
 
@@ -398,10 +702,11 @@ export default function POSView() {
       setSelectedCustomer(held.customer);
       setTransactionId(held.id);
       setHeldOrders(prev => prev.filter(o => o.id !== heldId));
+      setIsHeldOrdersPanelOpen(false);
     }
   };
 
-  const subtotal = cart.reduce((sum, item) => {
+  const fallbackSubtotal = useMemo(() => cart.reduce((sum, item) => {
     let basePrice = item.product.flashSalePrice || item.product.price;
     let variantPrice = 0;
     if (item.variantId && item.product.variants) {
@@ -409,12 +714,114 @@ export default function POSView() {
       if (v) variantPrice = v.price_modifier;
     }
     return sum + ((basePrice + variantPrice) * item.quantity);
-  }, 0);
-  
-  const discountAmount = discount.type === 'percentage' ? subtotal * (discount.value / 100) : discount.value;
-  const subtotalAfterDiscount = Math.max(0, subtotal - discountAmount);
-  const tax = subtotalAfterDiscount * 0.07; // 7% VAT
-  const total = subtotalAfterDiscount + tax;
+  }, 0), [cart]);
+
+  const getCartLineKey = (item: PosCartItem, index: number) => {
+    const variantKey = item.variantId || item.selectedColor || item.selectedSize || 'default';
+    const serialKey = item.serialNumbers?.join('|') || 'no-serials';
+    return `${item.product.id}-${variantKey}-${serialKey}-${index}`;
+  };
+
+  useEffect(() => {
+    const fetchPricingQuote = async () => {
+      if (cart.length === 0) {
+        setPricingQuote({
+          subtotal: 0,
+          shippingFee: 0,
+          tax: 0,
+          taxRate: 7,
+          discount: 0,
+          manualDiscount: { type: discount.type as 'percentage' | 'fixed', value: Number(discount.value) || 0, amount: 0 },
+          couponDiscount: 0,
+          couponCode: '',
+          pointsRedeemed: 0,
+          total: 0,
+        });
+        setPricingError('');
+        return;
+      }
+
+      if (!isOnline) {
+        const discountAmount = discount.type === 'percentage'
+          ? fallbackSubtotal * ((Number(discount.value) || 0) / 100)
+          : Number(discount.value) || 0;
+        const discountedSubtotal = Math.max(0, fallbackSubtotal - discountAmount);
+        setPricingQuote({
+          subtotal: fallbackSubtotal,
+          shippingFee: 0,
+          tax: roundCurrency(discountedSubtotal * 0.07),
+          taxRate: 7,
+          discount: roundCurrency(discountAmount),
+          manualDiscount: {
+            type: discount.type as 'percentage' | 'fixed',
+            value: Number(discount.value) || 0,
+            amount: roundCurrency(discountAmount),
+          },
+          couponDiscount: 0,
+          couponCode: '',
+          pointsRedeemed: 0,
+          total: roundCurrency(discountedSubtotal * 1.07),
+        });
+        setPricingError('Offline mode is using the last-known local pricing rules.');
+        return;
+      }
+
+      try {
+        setIsPricingLoading(true);
+        setPricingError('');
+        const token = localStorage.getItem('prostore_token');
+        const res = await fetch('/api/orders/quote', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            customer_id: selectedCustomer?.id || 'guest',
+            deliveryMethod: 'pickup',
+            manualDiscount: discount,
+            items: cart.map(item => ({
+              id: item.product.id,
+              quantity: item.quantity,
+              selectedColor: item.selectedColor,
+              selectedSize: item.selectedSize,
+              variantId: item.variantId,
+              serialNumbers: item.serialNumbers || [],
+            })),
+          }),
+        });
+
+        if (!res.ok) {
+          const errorText = await res.text();
+          throw new Error(errorText || 'Unable to calculate totals.');
+        }
+
+        const payload = await res.json();
+        if (payload?.quote) {
+          setPricingQuote(payload.quote as PricingQuote);
+        }
+      } catch (error: any) {
+        setPricingError(error?.message || 'Unable to calculate pricing right now.');
+      } finally {
+        setIsPricingLoading(false);
+      }
+    };
+
+    void fetchPricingQuote();
+  }, [cart, discount, fallbackSubtotal, isOnline, selectedCustomer?.id]);
+
+  const subtotal = pricingQuote.subtotal || fallbackSubtotal;
+  const discountAmount = pricingQuote.discount || 0;
+  const tax = pricingQuote.tax || 0;
+  const total = pricingQuote.total || 0;
+  const cashTenderedAmount = typeof cashTendered === 'number' ? cashTendered : 0;
+  const changeDue = Math.max(0, cashTenderedAmount - total);
+  const activeConflict = offlineConflicts.find((entry) => entry.id === activeConflictId) || null;
+
+  useEffect(() => {
+    if (!isConflictReviewOpen) return;
+    void loadConflictHistory(activeConflict);
+  }, [activeConflictId, isConflictReviewOpen]);
 
   const triggerPrint = useReactToPrint({
     contentRef: receiptRef,
@@ -425,7 +832,9 @@ export default function POSView() {
       setSelectedCustomer(null);
       setIsPaymentModalOpen(false);
       setIsProcessing(false);
-      setTransactionId(`TRX-${Math.floor(Math.random() * 1000000).toString().padStart(6, '0')}`);
+      setCashTendered('');
+      setTransactionId(createTransactionId());
+      setPricingError('');
       if (barcodeInputRef.current) barcodeInputRef.current.focus();
     }
   });
@@ -459,7 +868,7 @@ export default function POSView() {
     }
   };
 
-  const handleCheckout = async (method: string) => {
+  const handleCheckout = async (method: string, options?: { cashTendered?: number; changeDue?: number }) => {
     if (cart.length === 0 || isProcessing) return;
     if (!currentShift) {
       alert('You must open a shift before processing orders.');
@@ -497,10 +906,15 @@ export default function POSView() {
       shippingAddress: 'Store Pickup',
       note: 'POS Transaction',
       shift_id: currentShift?.id,
+      registerLabel: registerLabelRef.current,
+      manualDiscount: discount,
       total: total,
       subtotal: subtotal,
       tax: tax,
+      taxRate: pricingQuote.taxRate,
       discount: discountAmount,
+      cashTendered: options?.cashTendered,
+      changeDue: options?.changeDue,
       id: transactionId
     };
 
@@ -513,8 +927,11 @@ export default function POSView() {
           id: transactionId,
           total,
           tax,
+          taxRate: pricingQuote.taxRate,
           subtotal,
           discount: discountAmount,
+          cashTendered: options?.cashTendered,
+          changeDue: options?.changeDue,
           date: new Date(),
           is_offline: true
         };
@@ -524,7 +941,7 @@ export default function POSView() {
         // Finalize locally
         setCart([]);
         setSelectedCustomer(null);
-        setTransactionId(`TRX-${Math.floor(Math.random() * 1000000).toString().padStart(6, '0')}`);
+        setTransactionId(createTransactionId());
         setIsPaymentModalOpen(false);
         setIsProcessing(false);
         triggerPrint();
@@ -537,8 +954,11 @@ export default function POSView() {
         id: transactionId,
         total,
         tax,
+        taxRate: pricingQuote.taxRate,
         subtotal,
         discount: discountAmount,
+        cashTendered: options?.cashTendered,
+        changeDue: options?.changeDue,
         date: new Date()
       };
       setLastOrder(newOrder);
@@ -563,24 +983,61 @@ export default function POSView() {
      p.sku?.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !unlockPassword.trim()) {
+      setUnlockError('Enter your account password to unlock this register.');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: user.email,
+          password: unlockPassword,
+        }),
+      });
+
+      if (!res.ok) {
+        setUnlockError('Incorrect password. Please try again.');
+        return;
+      }
+
+      setUnlockPassword('');
+      setUnlockError('');
+      setIsLocked(false);
+    } catch {
+      setUnlockError('Unable to verify your credentials right now.');
+    }
+  };
+
   if (isLocked) {
     return (
       <div className="h-full flex flex-col items-center justify-center bg-slate-900 text-white z-50 fixed inset-0">
         <Lock className="w-16 h-16 mb-4 text-indigo-500" />
         <h2 className="text-2xl font-bold mb-2">{t('terminalLocked')}</h2>
-        <p className="text-slate-400 mb-6">{t('enterPinUnlock')}</p>
-        <div className="grid grid-cols-3 gap-4 w-64">
-          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => (
-            <button key={n} onClick={() => {}} className="w-16 h-16 rounded-full bg-slate-800 hover:bg-slate-700 text-xl font-bold border border-slate-700">
-              {n}
-            </button>
-          ))}
-          <button className="w-16 h-16 rounded-full bg-slate-800 hover:bg-slate-700 text-xl font-bold border border-slate-700 flex items-center justify-center">C</button>
-          <button onClick={() => {}} className="w-16 h-16 rounded-full bg-slate-800 hover:bg-slate-700 text-xl font-bold border border-slate-700">0</button>
-          <button onClick={() => setIsLocked(false)} className="w-16 h-16 rounded-full bg-indigo-600 hover:bg-indigo-500 text-xl font-bold flex items-center justify-center">
-            <CheckCircle className="w-6 h-6" />
+        <p className="text-slate-400 mb-2">{user?.name || user?.email || 'Cashier'} must re-authenticate to unlock.</p>
+        <p className="text-slate-500 text-sm mb-6">{registerLabelRef.current}</p>
+        <form onSubmit={handleUnlock} className="w-full max-w-sm space-y-4">
+          <input
+            type="password"
+            value={unlockPassword}
+            onChange={(event) => setUnlockPassword(event.target.value)}
+            placeholder="Account password"
+            className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
+            autoFocus
+          />
+          {unlockError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              {unlockError}
+            </div>
+          )}
+          <button type="submit" className="w-full rounded-xl bg-indigo-600 py-3 font-bold text-white transition-colors hover:bg-indigo-500">
+            Unlock Register
           </button>
-        </div>
+        </form>
       </div>
     );
   }
@@ -589,14 +1046,25 @@ export default function POSView() {
     <div className="h-full flex flex-col bg-slate-100 overflow-hidden">
       {/* Professional Header */}
       <header className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-4 shrink-0 shadow-sm z-10">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 text-slate-900 font-bold text-lg">
-            <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white">
-              <ShoppingBag className="w-5 h-5" />
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2 text-slate-900 font-bold text-lg">
+              <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white">
+                <ShoppingBag className="w-5 h-5" />
+              </div>
+              ProPOS <span className="text-xs font-normal text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">v2.4.1</span>
             </div>
-            ProPOS <span className="text-xs font-normal text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">v2.4.1</span>
-          </div>
-          <div className="h-6 w-px bg-slate-200 mx-2"></div>
+            <div className="h-6 w-px bg-slate-200 mx-2"></div>
+            <div className="hidden lg:flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Register</span>
+              <input
+                id="pos-register-label-input"
+                type="text"
+                value={registerLabel}
+                onChange={(event) => setRegisterLabel(event.target.value)}
+                className="w-28 bg-transparent text-sm font-semibold text-slate-900 outline-none"
+                aria-label="Register label"
+              />
+            </div>
           <div className="flex items-center gap-2 text-sm text-slate-500">
             {isOnline ? (
               <>
@@ -612,6 +1080,15 @@ export default function POSView() {
               </>
             )}
           </div>
+          {offlineConflicts.length > 0 && (
+            <button
+              id="pos-open-conflict-review-btn"
+              onClick={() => openConflictReview()}
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+            >
+              {offlineConflicts.length} offline sync conflict(s) need review
+            </button>
+          )}
         </div>
         
         <div className="flex items-center gap-6">
@@ -636,15 +1113,20 @@ export default function POSView() {
           <div className="h-8 w-px bg-slate-200 hidden sm:block"></div>
           <div className="flex items-center gap-3 hidden sm:flex">
             <div className="text-right">
-              <p className="text-sm font-medium text-slate-900">{t('cashier')} #1</p>
-              <p className="text-xs text-slate-500">{currentShift ? `Shift: ${currentShift.id.split('_')[1]}` : 'No Active Shift'}</p>
+              <p className="text-sm font-medium text-slate-900">{user?.name || user?.email || `${t('cashier')} #1`}</p>
+              <p className="text-xs text-slate-500">
+                {currentShift
+                  ? `${currentShift.register_label || registerLabelRef.current} • ${currentShift.userName || t('cashier')}`
+                  : `${registerLabelRef.current} • No Active Shift`}
+              </p>
             </div>
             <div className="w-9 h-9 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-700 font-bold border border-indigo-200">
-              A
+              {(user?.name || user?.email || 'A').charAt(0).toUpperCase()}
             </div>
           </div>
           {currentShift && (
             <button 
+              id="pos-open-close-shift-modal-btn"
               onClick={() => setIsClosingShift(true)}
               className="p-2 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
               title="Close Shift"
@@ -715,6 +1197,7 @@ export default function POSView() {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
               {filteredProducts.map(product => (
                 <motion.button
+                  data-testid="pos-product-card"
                   layout
                   initial={{ opacity: 0, scale: 0.9 }}
                   animate={{ opacity: 1, scale: 1 }}
@@ -818,13 +1301,13 @@ export default function POSView() {
                       </div>
                     ) : (
                       <AnimatePresence initial={false}>
-                        {cart.map(item => (
+                        {cart.map((item, index) => (
                           <motion.div 
                             layout
                             initial={{ opacity: 0, y: 20 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, x: -100 }}
-                            key={item.product.id} 
+                            key={getCartLineKey(item, index)} 
                             className="flex items-center gap-3 bg-white p-3 rounded-xl border border-slate-100 shadow-sm group hover:border-indigo-200 transition-colors"
                           >
                             <div className="w-12 h-12 bg-slate-100 rounded-lg overflow-hidden shrink-0">
@@ -912,6 +1395,13 @@ export default function POSView() {
 
                   {/* Totals & Actions */}
                   <div className="p-4 bg-white border-t border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+                    {(pricingError || isPricingLoading) && (
+                      <div className={`mb-3 rounded-lg px-3 py-2 text-xs ${
+                        pricingError ? 'border border-amber-200 bg-amber-50 text-amber-800' : 'border border-slate-200 bg-slate-50 text-slate-500'
+                      }`}>
+                        {pricingError || 'Refreshing totals...'}
+                      </div>
+                    )}
                     <div className="space-y-2 mb-4">
                       <div className="flex justify-between text-sm text-slate-500">
                         <span>{t('subtotal')}</span>
@@ -919,12 +1409,12 @@ export default function POSView() {
                       </div>
                       {discountAmount > 0 && (
                         <div className="flex justify-between text-sm text-emerald-600">
-                          <span>{t('discount')} {discount.type === 'percentage' ? `(${discount.value}%)` : ''}</span>
+                          <span>{t('discount')} {pricingQuote.manualDiscount.type === 'percentage' ? `(${pricingQuote.manualDiscount.value}%)` : ''}</span>
                           <span>-฿{discountAmount.toLocaleString()}</span>
                         </div>
                       )}
                       <div className="flex justify-between text-sm text-slate-500">
-                        <span>{t('tax')} (7%)</span>
+                        <span>{t('tax')} ({pricingQuote.taxRate || 7}%)</span>
                         <span>฿{tax.toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between items-end pt-2 border-t border-dashed border-slate-200">
@@ -943,6 +1433,7 @@ export default function POSView() {
                         <span className="text-[10px] font-bold uppercase">{t('clear')}</span>
                       </button>
                       <button 
+                        id="pos-hold-btn"
                         onClick={holdOrder}
                         disabled={cart.length === 0}
                         className="col-span-1 flex flex-col items-center justify-center p-2 rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -978,8 +1469,12 @@ export default function POSView() {
                     </div>
 
                     <button 
-                      onClick={() => setIsPaymentModalOpen(true)}
-                      disabled={cart.length === 0}
+                      id="pos-open-payment-btn"
+                      onClick={() => {
+                        setCashTendered('');
+                        setIsPaymentModalOpen(true);
+                      }}
+                      disabled={cart.length === 0 || isPricingLoading}
                       className="w-full bg-slate-900 text-white py-4 rounded-xl font-bold text-lg hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-slate-200 flex items-center justify-center gap-3"
                     >
                       <span>{t('charge')}</span>
@@ -1008,12 +1503,14 @@ export default function POSView() {
                 </div>
                 <h2 className="text-2xl font-bold text-slate-900">{t('openShift')}</h2>
                 <p className="text-slate-500">{t('enterStartingCash')}</p>
+                <p className="mt-2 text-xs font-medium text-slate-400">{registerLabelRef.current} • {user?.name || user?.email || t('cashier')}</p>
               </div>
               
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-bold text-slate-700 mb-1">{t('startingCash')} (฿)</label>
                   <input 
+                    id="pos-open-shift-cash-input"
                     type="number" 
                     value={shiftFormData.starting_cash}
                     onChange={e => setShiftFormData({...shiftFormData, starting_cash: parseFloat(e.target.value)})}
@@ -1031,6 +1528,7 @@ export default function POSView() {
                   />
                 </div>
                 <button 
+                  id="pos-open-shift-btn"
                   onClick={openShift}
                   className="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold text-lg hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-200"
                 >
@@ -1060,9 +1558,32 @@ export default function POSView() {
               </div>
               
               <div className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+                  <div className="flex items-center justify-between">
+                    <span>Register</span>
+                    <span className="font-semibold text-slate-900">{currentShift?.register_label || registerLabelRef.current}</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span>Sales</span>
+                    <span className="font-semibold text-slate-900">฿{Number(currentShift?.salesTotal || 0).toLocaleString()}</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span>Orders</span>
+                    <span className="font-semibold text-slate-900">{Number(currentShift?.orderCount || 0)}</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span>Held carts</span>
+                    <span className="font-semibold text-amber-700">{heldOrders.length}</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span>Expected cash</span>
+                    <span className="font-semibold text-slate-900">฿{Number(currentShift?.expectedCash || 0).toLocaleString()}</span>
+                  </div>
+                </div>
                 <div>
                   <label className="block text-sm font-bold text-slate-700 mb-1">{t('actualCash')} (฿)</label>
                   <input 
+                    id="pos-close-shift-cash-input"
                     type="number" 
                     value={closingFormData.actual_cash}
                     onChange={e => setClosingFormData({...closingFormData, actual_cash: parseFloat(e.target.value)})}
@@ -1081,12 +1602,14 @@ export default function POSView() {
                 </div>
                 <div className="flex gap-3">
                   <button 
+                    id="pos-cancel-close-shift-btn"
                     onClick={() => setIsClosingShift(false)}
                     className="flex-1 py-4 border border-slate-200 rounded-xl font-bold text-slate-600 hover:bg-slate-50 transition-all"
                   >
                     {t('cancel')}
                   </button>
                   <button 
+                    id="pos-close-shift-btn"
                     onClick={closeShift}
                     className="flex-1 bg-amber-600 text-white py-4 rounded-xl font-bold text-lg hover:bg-amber-700 transition-all shadow-lg shadow-amber-200"
                   >
@@ -1266,36 +1789,192 @@ export default function POSView() {
       {/* Held Orders Panel (Floating Button) */}
       {heldOrders.length > 0 && (
         <div className="fixed bottom-24 right-8 z-40">
-          <div className="relative group">
-            <button className="w-14 h-14 bg-amber-500 text-white rounded-full shadow-lg flex items-center justify-center hover:bg-amber-600 transition-all animate-bounce">
+          <div className="relative">
+            <button
+              id="pos-held-orders-fab"
+              onClick={() => setIsHeldOrdersPanelOpen((current) => !current)}
+              className="w-14 h-14 bg-amber-500 text-white rounded-full shadow-lg flex items-center justify-center hover:bg-amber-600 transition-all"
+            >
               <Clock className="w-6 h-6" />
               <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center border-2 border-white">
                 {heldOrders.length}
               </span>
             </button>
-            <div className="absolute bottom-full right-0 mb-4 w-64 bg-white rounded-xl shadow-2xl border border-slate-200 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all transform translate-y-2 group-hover:translate-y-0">
+            {isHeldOrdersPanelOpen && (
+              <div className="absolute bottom-full right-0 mb-4 w-64 bg-white rounded-xl shadow-2xl border border-slate-200 transition-all">
               <div className="p-3 border-b border-slate-100 bg-slate-50 rounded-t-xl">
                 <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">{t('heldOrders')}</h4>
               </div>
               <div className="max-h-64 overflow-y-auto p-2 space-y-2">
                 {heldOrders.map(held => (
                   <button 
+                    data-testid="pos-held-order-resume"
                     key={held.id}
                     onClick={() => resumeOrder(held.id)}
                     className="w-full p-3 hover:bg-amber-50 rounded-lg border border-transparent hover:border-amber-200 transition-all text-left"
                   >
                     <div className="flex justify-between items-start mb-1">
                       <span className="font-bold text-slate-900 text-xs font-mono">{held.id}</span>
-                      <span className="text-[10px] text-slate-400">{held.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span className="text-[10px] text-slate-400">{new Date(held.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                     </div>
                     <p className="text-[10px] text-slate-500 truncate">{held.cart.length} items • {held.customer?.name || 'Guest'}</p>
                   </button>
                 ))}
               </div>
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      <AnimatePresence>
+        {isConflictReviewOpen && activeConflict && (
+          <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Offline Conflict Review</h3>
+                  <p className="text-sm text-slate-500">Resolve queued orders that failed to sync because of stock or serial issues.</p>
+                </div>
+                <button
+                  id="pos-close-conflict-review-btn"
+                  onClick={() => setIsConflictReviewOpen(false)}
+                  className="rounded-full p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="grid gap-0 md:grid-cols-[240px,1fr]">
+                <div className="border-r border-slate-200 bg-slate-50 p-4">
+                  <div className="space-y-2">
+                    {offlineConflicts.map((conflict) => (
+                      <button
+                        key={conflict.id}
+                        data-testid="offline-conflict-row"
+                        onClick={() => openConflictReview(conflict.id)}
+                        className={`w-full rounded-xl border px-3 py-3 text-left transition-colors ${
+                          activeConflictId === conflict.id
+                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="font-mono text-xs font-bold">{conflict.id}</div>
+                        <div className="mt-1 text-xs">{conflict.lastError || 'Conflict detected during sync.'}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="p-6">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                    {activeConflict.lastError || 'Conflict detected during sync.'}
+                  </div>
+                  <div className="mt-4 space-y-4">
+                    <div className="grid grid-cols-2 gap-4 text-sm">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                        <div className="text-xs uppercase tracking-wide text-slate-500">Customer</div>
+                        <div className="mt-1 font-semibold text-slate-900">{activeConflict.data?.customer_name || 'Guest'}</div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                        <div className="text-xs uppercase tracking-wide text-slate-500">Register</div>
+                        <div className="mt-1 font-semibold text-slate-900">{activeConflict.data?.registerLabel || registerLabelRef.current}</div>
+                      </div>
+                    </div>
+                    <div className="space-y-3">
+                      {(activeConflict.data?.items || []).map((item: any, index: number) => {
+                        const serialKey = `${activeConflict.id}:${index}`;
+                        const requiresSerial = Array.isArray(item.serialNumbers) && item.serialNumbers.length > 0;
+                        return (
+                          <div key={serialKey} className="rounded-xl border border-slate-200 p-4">
+                            <div className="flex items-center justify-between gap-4">
+                              <div>
+                                <div className="font-semibold text-slate-900">{item.name}</div>
+                                <div className="text-xs text-slate-500">Qty {item.quantity}</div>
+                              </div>
+                              <div className="font-mono text-sm text-slate-600">฿{Number(item.price || 0).toLocaleString()}</div>
+                            </div>
+                            {requiresSerial && (
+                              <div className="mt-3">
+                                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Remap Serials</label>
+                                <textarea
+                                  data-testid="offline-conflict-serial-input"
+                                  value={conflictSerialInputs[serialKey] || ''}
+                                  onChange={(event) => setConflictSerialInputs((current) => ({
+                                    ...current,
+                                    [serialKey]: event.target.value,
+                                  }))}
+                                  rows={2}
+                                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30"
+                                  placeholder="SERIAL-001, SERIAL-002"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <h4 className="text-sm font-semibold text-slate-900">Conflict History</h4>
+                        {isConflictHistoryLoading && (
+                          <span className="text-xs font-medium text-slate-400">Loading...</span>
+                        )}
+                      </div>
+                      {conflictHistoryError ? (
+                        <p className="mt-3 text-sm text-rose-600">{conflictHistoryError}</p>
+                      ) : conflictHistory.length === 0 ? (
+                        <p className="mt-3 text-sm text-slate-500">No conflict actions logged yet.</p>
+                      ) : (
+                        <div className="mt-3 space-y-3" data-testid="offline-conflict-history">
+                          {conflictHistory.map((entry) => (
+                            <div key={entry.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="text-sm font-semibold text-slate-900">{entry.userName || 'System'}</div>
+                                <div className="text-xs text-slate-500">{new Date(entry.timestamp).toLocaleString()}</div>
+                              </div>
+                              <div className="mt-1 text-xs font-medium uppercase tracking-[0.2em] text-slate-400">
+                                {String(entry.action || '').replace('pos.offline_conflicts.', '') || 'event'}
+                              </div>
+                              <div className="mt-2 text-sm text-slate-600">{entry.details}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-6 flex flex-wrap gap-3">
+                    <button
+                      id="pos-retry-conflict-btn"
+                      onClick={() => retryConflictOrder(activeConflict.id)}
+                      className="rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700"
+                    >
+                      Retry Sync
+                    </button>
+                    <button
+                      id="pos-remap-conflict-btn"
+                      onClick={() => remapConflictSerials(activeConflict.id)}
+                      className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800 hover:bg-amber-100"
+                    >
+                      Remap Serial And Retry
+                    </button>
+                    <button
+                      id="pos-cancel-conflict-btn"
+                      onClick={() => cancelConflictOrder(activeConflict.id)}
+                      className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      Cancel Queued Order
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Payment Modal */}
       <AnimatePresence>
@@ -1313,12 +1992,12 @@ export default function POSView() {
                   <ShoppingCart className="w-5 h-5" /> {t('orderSummary')}
                 </h3>
                 <div className="flex-1 overflow-y-auto space-y-3 mb-4 pr-2 custom-scrollbar">
-                  {cart.map(item => (
-                    <div key={item.product.id} className="flex justify-between text-sm">
+                  {cart.map((item, index) => (
+                    <div key={getCartLineKey(item, index)} className="flex justify-between text-sm">
                       <span className="text-slate-600 truncate w-32">{item.product.name}</span>
                       <div className="flex gap-4">
                         <span className="text-slate-400">x{item.quantity}</span>
-                        <span className="font-medium text-slate-900">฿{(item.product.price * item.quantity).toLocaleString()}</span>
+                        <span className="font-medium text-slate-900">฿{(getCartItemUnitPrice(item) * item.quantity).toLocaleString()}</span>
                       </div>
                     </div>
                   ))}
@@ -1328,8 +2007,14 @@ export default function POSView() {
                     <span>{t('subtotal')}</span>
                     <span>฿{subtotal.toLocaleString()}</span>
                   </div>
+                  {discountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-600">
+                      <span>{t('discount')}</span>
+                      <span>-฿{discountAmount.toLocaleString()}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-slate-500">
-                    <span>{t('tax')}</span>
+                    <span>{t('tax')} ({pricingQuote.taxRate || 7}%)</span>
                     <span>฿{tax.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-xl font-bold text-slate-900 pt-2">
@@ -1343,21 +2028,65 @@ export default function POSView() {
               <div className="flex-1 p-8 flex flex-col">
                 <div className="flex justify-between items-center mb-8">
                   <h2 className="text-2xl font-bold text-slate-900">{t('selectPaymentMethod')}</h2>
-                  <button onClick={() => setIsPaymentModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full">
+                  <button id="pos-close-payment-modal-btn" onClick={() => {
+                    setCashTendered('');
+                    setIsPaymentModalOpen(false);
+                  }} className="p-2 hover:bg-slate-100 rounded-full">
                     <X className="w-6 h-6 text-slate-400" />
                   </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-4 mb-8">
-                  <button 
-                    onClick={() => handleCheckout('Cash')}
-                    disabled={isProcessing}
-                    className="flex flex-col items-center justify-center p-6 rounded-xl border-2 border-indigo-100 bg-indigo-50/50 hover:border-indigo-600 hover:bg-indigo-50 transition-all group disabled:opacity-50"
-                  >
-                    <Banknote className="w-10 h-10 text-indigo-600 mb-3 group-hover:scale-110 transition-transform" />
-                    <span className="font-bold text-slate-900">{t('cash')}</span>
-                    <span className="text-xs text-slate-500 mt-1">{t('receiveCash')}</span>
-                  </button>
+                  <div className="col-span-2 rounded-xl border-2 border-indigo-100 bg-indigo-50/50 p-5">
+                    <div className="flex items-center gap-3 mb-4">
+                      <Banknote className="w-8 h-8 text-indigo-600" />
+                      <div>
+                        <div className="font-bold text-slate-900">{t('cash')}</div>
+                        <div className="text-xs text-slate-500">{t('receiveCash')}</div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-4 gap-3 mb-4">
+                      {[100, 500, 1000, 'Exact'].map((amount) => (
+                        <button 
+                          key={amount}
+                          onClick={() => setCashTendered(amount === 'Exact' ? roundCurrency(total) : Number(amount))}
+                          disabled={isProcessing}
+                          className="py-3 rounded-lg border border-slate-200 bg-white font-bold text-slate-600 hover:border-indigo-600 hover:text-indigo-600 hover:bg-indigo-50 transition-all disabled:opacity-50"
+                        >
+                          {amount === 'Exact' ? t('exactAmount') : `฿${amount}`}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                      <label className="block">
+                        <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Cash Tendered</span>
+                        <input
+                          id="pos-cash-tendered-input"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={cashTendered}
+                          onChange={(event) => setCashTendered(event.target.value === '' ? '' : Number(event.target.value))}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-3 font-bold text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30"
+                        />
+                      </label>
+                      <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Change Due</div>
+                        <div id="pos-change-due" className="mt-1 text-lg font-bold text-emerald-600">฿{changeDue.toLocaleString()}</div>
+                      </div>
+                      <button 
+                        id="pos-cash-charge-btn"
+                        onClick={() => handleCheckout('Cash', { cashTendered: cashTenderedAmount, changeDue })}
+                        disabled={isProcessing || cashTendered === '' || cashTenderedAmount < total}
+                        className="rounded-lg bg-indigo-600 px-4 py-3 font-bold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Complete Cash Sale
+                      </button>
+                    </div>
+                    {cashTendered !== '' && cashTenderedAmount < total && (
+                      <p className="mt-3 text-sm text-rose-600">Cash received must cover the total amount due.</p>
+                    )}
+                  </div>
                   <button 
                     onClick={() => handleCheckout('BCELOne')}
                     disabled={isProcessing}
@@ -1411,19 +2140,6 @@ export default function POSView() {
                         80mm
                       </button>
                     </div>
-                  </div>
-                  
-                  <div className="grid grid-cols-4 gap-3 mb-4">
-                    {[100, 500, 1000, 'Exact'].map((amount) => (
-                      <button 
-                        key={amount}
-                        onClick={() => handleCheckout('Cash')}
-                        disabled={isProcessing}
-                        className="py-3 rounded-lg border border-slate-200 font-bold text-slate-600 hover:border-indigo-600 hover:text-indigo-600 hover:bg-indigo-50 transition-all disabled:opacity-50"
-                      >
-                        {amount === 'Exact' ? t('exactAmount') : `฿${amount}`}
-                      </button>
-                    ))}
                   </div>
                   
                   <button
@@ -1626,8 +2342,8 @@ export default function POSView() {
                 </tr>
               </thead>
               <tbody>
-                {cart.map(item => (
-                  <tr key={`${item.product.id}-${item.variantId || item.selectedColor || item.selectedSize || ''}`}>
+                {cart.map((item, index) => (
+                  <tr key={getCartLineKey(item, index)}>
                     <td className={`py-1 pr-2 truncate ${receiptWidth === '58mm' ? 'max-w-[25mm]' : 'max-w-[40mm]'}`}>
                       {item.product.name}
                       {item.variantId && item.product.variants ? (
@@ -1642,7 +2358,7 @@ export default function POSView() {
                       ) : null}
                     </td>
                     <td className="py-1 text-right align-top">{item.quantity}</td>
-                    <td className="py-1 text-right align-top">{(item.product.price * item.quantity).toLocaleString()}</td>
+                    <td className="py-1 text-right align-top">{(getCartItemUnitPrice(item) * item.quantity).toLocaleString()}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1661,9 +2377,21 @@ export default function POSView() {
               </div>
             )}
             <div className="flex justify-between">
-              <span>{t('tax')} (7%)</span>
+              <span>{t('tax')} ({pricingQuote.taxRate || 7}%)</span>
               <span>฿{tax.toLocaleString()}</span>
             </div>
+            {typeof cashTenderedAmount === 'number' && cashTendered !== '' && (
+              <div className="flex justify-between">
+                <span>Cash</span>
+                <span>฿{Number(cashTenderedAmount || 0).toLocaleString()}</span>
+              </div>
+            )}
+            {typeof cashTenderedAmount === 'number' && cashTendered !== '' && (
+              <div className="flex justify-between">
+                <span>Change</span>
+                <span>฿{Number(changeDue || 0).toLocaleString()}</span>
+              </div>
+            )}
             <div className="flex justify-between font-bold text-sm border-t border-black border-dashed pt-1 mt-1">
               <span>{t('total')}</span>
               <span>฿{total.toLocaleString()}</span>
@@ -1753,9 +2481,21 @@ export default function POSView() {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>{t('tax')} (7%)</span>
+                  <span>{t('tax')} ({lastOrder.taxRate || pricingQuote.taxRate || 7}%)</span>
                   <span>฿{lastOrder.tax.toLocaleString()}</span>
                 </div>
+                {typeof lastOrder.cashTendered === 'number' && (
+                  <div className="flex justify-between">
+                    <span>Cash</span>
+                    <span>฿{Number(lastOrder.cashTendered || 0).toLocaleString()}</span>
+                  </div>
+                )}
+                {typeof lastOrder.changeDue === 'number' && (
+                  <div className="flex justify-between">
+                    <span>Change</span>
+                    <span>฿{Number(lastOrder.changeDue || 0).toLocaleString()}</span>
+                  </div>
+                )}
                 <div className="flex justify-between font-bold text-sm border-t border-black border-dashed pt-1 mt-1">
                   <span>{t('total')}</span>
                   <span>฿{lastOrder.total.toLocaleString()}</span>

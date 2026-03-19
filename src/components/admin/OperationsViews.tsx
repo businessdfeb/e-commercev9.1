@@ -558,7 +558,7 @@ export function OMSView() {
                   </h4>
                   <div className="space-y-2">
                     {selectedOrder.items?.map((item, idx) => (
-                      <div key={idx} className="flex justify-between text-sm py-2 border-b border-slate-50 last:border-0">
+                      <div key={`${item.id || item.productId || item.name}-${item.variantId || item.selectedColor || item.selectedSize || 'default'}-${idx}`} className="flex justify-between text-sm py-2 border-b border-slate-50 last:border-0">
                         <div className="flex gap-3">
                           <span className="text-slate-400 font-mono w-4">{item.quantity}x</span>
                           <span className="text-slate-700">{item.name}</span>
@@ -1050,11 +1050,16 @@ export function ShiftManagementView() {
           <thead className="bg-slate-50 border-b border-slate-200">
             <tr>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('no')}</th>
+              <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Register</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('staffName')}</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('startTime')}</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('endTime')}</th>
+              <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Orders</th>
+              <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Sales</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('startingCash')}</th>
+              <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Expected Cash</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('actualCash')}</th>
+              <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Variance</th>
               <th className="px-6 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">{t('status')}</th>
             </tr>
           </thead>
@@ -1062,11 +1067,20 @@ export function ShiftManagementView() {
             {shifts.map((shift, index) => (
               <tr key={shift.id} className="hover:bg-slate-50 transition-colors">
                 <td className="px-6 py-4 text-slate-400 font-mono">{index + 1}</td>
+                <td className="px-6 py-4 text-slate-700 font-medium">{shift.register_label || 'Register 1'}</td>
                 <td className="px-6 py-4 font-bold text-slate-900">{shift.userName}</td>
                 <td className="px-6 py-4 text-slate-600 font-mono text-xs">{new Date(shift.start_time).toLocaleString()}</td>
                 <td className="px-6 py-4 text-slate-600 font-mono text-xs">{shift.end_time ? new Date(shift.end_time).toLocaleString() : '-'}</td>
+                <td className="px-6 py-4 font-mono text-slate-700">{Number(shift.orderCount || 0)}</td>
+                <td className="px-6 py-4 font-mono text-slate-700">฿{Number(shift.salesTotal || 0).toLocaleString()}</td>
                 <td className="px-6 py-4 font-mono">฿{shift.starting_cash.toLocaleString()}</td>
+                <td className="px-6 py-4 font-mono text-slate-700">฿{Number(shift.expectedCash || 0).toLocaleString()}</td>
                 <td className="px-6 py-4 font-mono">฿{shift.actual_cash?.toLocaleString() || '-'}</td>
+                <td className={`px-6 py-4 font-mono ${Number(shift.cashVariance || 0) === 0 ? 'text-slate-500' : Number(shift.cashVariance || 0) > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  {shift.actual_cash !== null && shift.actual_cash !== undefined
+                    ? `฿${Number(shift.cashVariance || 0).toLocaleString()}`
+                    : '-'}
+                </td>
                 <td className="px-6 py-4">
                   <StatusBadge status={shift.status} />
                 </td>
@@ -1074,7 +1088,7 @@ export function ShiftManagementView() {
             ))}
             {shifts.length === 0 && !isLoading && (
               <tr>
-                <td colSpan={7} className="px-6 py-10 text-center text-slate-400 italic">No shift records found.</td>
+                <td colSpan={11} className="px-6 py-10 text-center text-slate-400 italic">No shift records found.</td>
               </tr>
             )}
           </tbody>

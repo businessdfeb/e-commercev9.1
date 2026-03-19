@@ -2,13 +2,16 @@ import { openDB, IDBPDatabase } from 'idb';
 import { Product, Customer } from '../types';
 
 const DB_NAME = 'prostore_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface OfflineOrder {
   id: string;
   data: any;
   timestamp: number;
   synced: boolean;
+  status?: 'queued' | 'conflict';
+  attempts?: number;
+  lastError?: string;
 }
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
@@ -75,7 +78,10 @@ export const offlineStore = {
       id: order.id,
       data: order,
       timestamp: Date.now(),
-      synced: false
+      synced: false,
+      status: 'queued',
+      attempts: 0,
+      lastError: '',
     });
   },
 
@@ -87,6 +93,37 @@ export const offlineStore = {
   async removeQueuedOrder(id: string) {
     const db = await getDB();
     await db.delete('orders_queue', id);
+  },
+
+  async updateQueuedOrder(id: string, updater: (order: OfflineOrder) => OfflineOrder) {
+    const db = await getDB();
+    const existing = await db.get('orders_queue', id);
+    if (!existing) return;
+    await db.put('orders_queue', updater(existing));
+  },
+
+  async markOrderConflict(id: string, lastError: string) {
+    const db = await getDB();
+    const existing = await db.get('orders_queue', id);
+    if (!existing) return;
+    await db.put('orders_queue', {
+      ...existing,
+      status: 'conflict',
+      attempts: Number(existing.attempts || 0) + 1,
+      lastError,
+    });
+  },
+
+  async markOrderRetry(id: string, lastError = '') {
+    const db = await getDB();
+    const existing = await db.get('orders_queue', id);
+    if (!existing) return;
+    await db.put('orders_queue', {
+      ...existing,
+      status: 'queued',
+      attempts: Number(existing.attempts || 0) + 1,
+      lastError,
+    });
   },
 
   // Settings
